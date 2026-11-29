@@ -99,8 +99,9 @@ internal fun ProfilesScreen(
     var importError by remember { mutableStateOf<String?>(null) }
     var pendingExport by remember { mutableStateOf<Pair<EasyTierProfile, String>?>(null) }
 
-    fun handleImportText(text: String) {
-        when (val result = TomlProfileImporter.import(text)) {
+    suspend fun handleImportText(text: String) {
+        val result = withContext(Dispatchers.Default) { TomlProfileImporter.import(text) }
+        when (result) {
             is TomlImportResult.Success -> {
                 fabExpanded = false
                 showLinkDialog = false
@@ -176,7 +177,6 @@ internal fun ProfilesScreen(
                     }
                 }
             }
-            linkLoading = false
             fetched.fold(
                 onSuccess = { read ->
                     if (read.tooLarge) {
@@ -187,6 +187,7 @@ internal fun ProfilesScreen(
                 },
                 onFailure = { linkError = it.message ?: context.getString(R.string.profiles_import_read_failed) },
             )
+            linkLoading = false
         }
     }
 

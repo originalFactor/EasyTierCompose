@@ -1,6 +1,8 @@
 package cc.ptoe.easytier.compose.core
 
 import cc.ptoe.easytier.compose.data.EasyTierProfile
+import cc.ptoe.easytier.compose.data.DnsConfig
+import cc.ptoe.easytier.compose.data.DnsRecord
 import cc.ptoe.easytier.compose.data.GlobalSettings
 import cc.ptoe.easytier.compose.data.TunMode
 import cc.ptoe.easytier.compose.data.mergeInto
@@ -30,9 +32,16 @@ object TomlConfigBuilder {
         return buildString {
             appendTomlString("instance_name", p.id)
             p.hostname?.trim()?.takeIf { it.isNotEmpty() }?.let { appendTomlString("hostname", it) }
-            append("dhcp = ${p.dhcp}\n")
-            p.virtualIpv4?.trim()?.takeIf { it.isNotEmpty() }?.let { appendTomlString("ipv4", it) }
-            p.virtualIpv6?.trim()?.takeIf { it.isNotEmpty() }?.let { appendTomlString("ipv6", it) }
+            p.dhcpIpv4Cidr?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                appendTomlString("dhcp", it)
+            } ?: append("dhcp = ${p.dhcp}\n")
+            p.dhcpIpv6Cidr?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                appendTomlString("dhcpv6", it)
+            } ?: append("dhcpv6 = ${p.dhcpv6}\n")
+            p.virtualIpv4?.trim()?.takeIf { it.isNotEmpty() && !p.usesDhcpIpv4 }
+                ?.let { appendTomlString("ipv4", it) }
+            p.virtualIpv6?.trim()?.takeIf { it.isNotEmpty() && !p.usesDhcpIpv6 }
+                ?.let { appendTomlString("ipv6", it) }
             appendTomlArray("listeners", p.listeners)
             appendTomlArray("mapped_listeners", p.mappedListeners)
             appendTomlArray("exit_nodes", p.exitNodes)
@@ -52,6 +61,8 @@ object TomlConfigBuilder {
             if (p.ipv6PublicAddrProvider) append("ipv6_public_addr_provider = true\n")
             if (p.ipv6PublicAddrAuto) append("ipv6_public_addr_auto = true\n")
             p.ipv6PublicAddrPrefix?.trim()?.takeIf { it.isNotEmpty() }?.let { appendTomlString("ipv6_public_addr_prefix", it) }
+            appendDnsConfig(p.dnsConfig)
+
 
             append("\n[network_identity]\n")
             appendTomlString("network_name", p.networkName.trim())
@@ -83,6 +94,7 @@ object TomlConfigBuilder {
             p.vpnPortal?.let { portal ->
                 append("\n[vpn_portal_config]\n")
                 appendTomlString("wireguard_listen", portal.wireguardListen.trim())
+                append("enabled = ${portal.enabled}\n")
                 portal.wireguardPrivateKey?.trim()?.takeIf { it.isNotEmpty() }
                     ?.let { appendTomlString("wireguard_private_key", it) }
                 portal.clients.forEach { client ->
@@ -201,6 +213,10 @@ object TomlConfigBuilder {
             append("lazy_p2p = ${p.lazyP2p}\n")
             append("need_p2p = ${p.needP2p}\n")
             append("relay_all_peer_rpc = ${p.relayAllPeerRpc}\n")
+            append("prefer_peer_relay = ${p.preferPeerRelay}\n")
+            append("enable_udp_fec = ${p.enableUdpFec}\n")
+            append("enable_udp_fec_kcp = ${p.enableUdpFecKcp}\n")
+            append("enable_udp_fec_quic = ${p.enableUdpFecQuic}\n")
             append("disable_tcp_hole_punching = ${p.disableTcpHolePunching}\n")
             append("disable_udp_hole_punching = ${p.disableUdpHolePunching}\n")
             append("disable_sym_hole_punching = ${p.disableSymHolePunching}\n")
@@ -266,14 +282,14 @@ object TomlConfigBuilder {
     ): RootTunSpec {
         val p = globalSettings.mergeInto(profile)
         return RootTunSpec(
-            ipv4Cidr = p.virtualIpv4?.trim(),
+            ipv4Cidr = p.virtualIpv4?.trim()?.takeIf { it.isNotEmpty() && !p.usesDhcpIpv4 },
             mtu = p.mtu,
             manualRoutes = p.manualRoutes.map(String::trim),
             proxyCidrs = p.proxyNetworks.map { it.cidr.trim() },
             devName = p.tunDeviceName.trim().ifBlank { "easytier0" },
             // Magic DNS needs a TUN to intercept DNS; impossible in no_tun mode.
             magicDns = p.enableMagicDns && p.tunMode != TunMode.NO_TUN,
-            wireguardPortal = p.vpnPortal != null,
+            wireguardPortal = p.vpnPortal?.enabled == true,
         )
     }
 
@@ -287,6 +303,29 @@ object TomlConfigBuilder {
     }
 
     private fun String.tomlEscape() = replace("\\", "\\\\").replace("\"", "\\\"")
+    private fun StringBuilder.appendDnsConfig(config: DnsConfig?) {
+        config ?: return
+        append("\n[dns]\n")
+        config.domain?.trim()?.takeIf { it.isNotEmpty() }?.let { appendTomlString("domain", it) }
+        config.records.groupBy { it.origin.trim() }
+            .filterKeys(String::isNotEmpty)
+            .forEach { (origin, records) ->
+                append("\n[[dns.zone]]\n")
+                appendTomlString("origin", origin)
+                records.firstNotNullOfOrNull(DnsRecord::zoneTtl)?.let { append("ttl = $it\n") }
+                val serialized = records.joinToString(", ") { record ->
+                    buildString {
+                        append("""{ name = "${record.name.tomlEscape()}", """)
+                        append("""type = "${record.type.tomlEscape()}", """)
+                        append("value = \"${record.value.tomlEscape()}\"")
+                        record.ttl?.let { append(", ttl = $it") }
+                        append(" }")
+                    }
+                }
+                if (serialized.isNotEmpty()) append("records = [$serialized]\n")
+            }
+    }
+
 
     private fun cc.ptoe.easytier.compose.data.EncryptionAlgorithm.toTomlString(): String = when (this) {
         cc.ptoe.easytier.compose.data.EncryptionAlgorithm.Xor -> "xor"

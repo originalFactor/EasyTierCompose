@@ -32,6 +32,7 @@ import cc.ptoe.easytier.compose.core.ValidationMessage
 import cc.ptoe.easytier.compose.core.resolve
 import cc.ptoe.easytier.compose.data.CompressionAlgo
 import cc.ptoe.easytier.compose.data.EasyTierProfile
+import cc.ptoe.easytier.compose.data.DnsConfig
 import cc.ptoe.easytier.compose.data.EncryptionAlgorithm
 import cc.ptoe.easytier.compose.data.VpnPortal
 import cc.ptoe.easytier.compose.ui.components.AclField
@@ -45,6 +46,7 @@ import cc.ptoe.easytier.compose.ui.components.PortForwardListField
 import cc.ptoe.easytier.compose.ui.components.ProxyNetworkListField
 import cc.ptoe.easytier.compose.ui.components.SectionCard
 import cc.ptoe.easytier.compose.ui.components.SwitchRow
+import cc.ptoe.easytier.compose.ui.components.DnsRecordListField
 import cc.ptoe.easytier.compose.ui.components.VpnPortalClientListField
 
 @Composable
@@ -116,11 +118,30 @@ internal fun ProfileEditorScreen(
                         }
                     },
                 ) { v -> update { it.copy(networkSecret = v) } }
-                SwitchRow(stringResource(R.string.editor_use_dhcp), profile.dhcp) { checked -> update { it.copy(dhcp = checked, virtualIpv4 = if (checked) null else it.virtualIpv4) } }
-                if (!profile.dhcp) {
-                    FormField(stringResource(R.string.editor_static_ipv4_cidr), profile.virtualIpv4.orEmpty(), error("virtualIpv4")) { v -> update { it.copy(virtualIpv4 = v.ifBlank { null }) } }
+                SwitchRow(stringResource(R.string.editor_use_dhcp), profile.usesDhcpIpv4) { checked ->
+                    update { it.copy(dhcp = checked, dhcpIpv4Cidr = if (checked) it.dhcpIpv4Cidr else null) }
                 }
-                FormField(stringResource(R.string.editor_static_ipv6_cidr), profile.virtualIpv6.orEmpty(), error("virtualIpv6")) { v -> update { it.copy(virtualIpv6 = v.ifBlank { null }) } }
+                if (profile.usesDhcpIpv4) {
+                    FormField(stringResource(R.string.editor_dhcp_ipv4_cidr), profile.dhcpIpv4Cidr.orEmpty(), error("dhcpIpv4Cidr")) { v ->
+                        update { it.copy(dhcpIpv4Cidr = v.ifBlank { null }) }
+                    }
+                } else {
+                    FormField(stringResource(R.string.editor_static_ipv4_cidr), profile.virtualIpv4.orEmpty(), error("virtualIpv4")) { v ->
+                        update { it.copy(virtualIpv4 = v.ifBlank { null }) }
+                    }
+                }
+                SwitchRow(stringResource(R.string.editor_use_dhcp_ipv6), profile.usesDhcpIpv6) { checked ->
+                    update { it.copy(dhcpv6 = checked, dhcpIpv6Cidr = if (checked) it.dhcpIpv6Cidr else null) }
+                }
+                if (profile.usesDhcpIpv6) {
+                    FormField(stringResource(R.string.editor_dhcp_ipv6_cidr), profile.dhcpIpv6Cidr.orEmpty(), error("dhcpIpv6Cidr")) { v ->
+                        update { it.copy(dhcpIpv6Cidr = v.ifBlank { null }) }
+                    }
+                } else {
+                    FormField(stringResource(R.string.editor_static_ipv6_cidr), profile.virtualIpv6.orEmpty(), error("virtualIpv6")) { v ->
+                        update { it.copy(virtualIpv6 = v.ifBlank { null }) }
+                    }
+                }
             }
         }
 
@@ -136,6 +157,20 @@ internal fun ProfileEditorScreen(
             SectionCard(title = stringResource(R.string.editor_routing), icon = Icons.Default.Tune) {
                 SwitchRow(stringResource(R.string.editor_magic_dns), profile.enableMagicDns) { checked -> update { it.copy(enableMagicDns = checked) } }
                 FormField(stringResource(R.string.editor_tld_dns_zone), profile.tldDnsZone, error("tldDnsZone")) { v -> update { it.copy(tldDnsZone = v) } }
+                val dnsConfig = profile.dnsConfig ?: DnsConfig()
+                FormField(stringResource(R.string.editor_dns_domain), dnsConfig.domain.orEmpty(), null) { value ->
+                    update { current ->
+                        val dns = current.dnsConfig ?: DnsConfig()
+                        val updated = dns.copy(domain = value.ifBlank { null })
+                        current.copy(dnsConfig = updated.takeIf { it.domain != null || it.records.isNotEmpty() })
+                    }
+                }
+                DnsRecordListField(dnsConfig.records, error("dnsConfig")) { records ->
+                    update { current ->
+                        val dns = (current.dnsConfig ?: DnsConfig()).copy(records = records)
+                        current.copy(dnsConfig = dns.takeIf { it.domain != null || it.records.isNotEmpty() })
+                    }
+                }
                 ProxyNetworkListField(profile.proxyNetworks, error("proxyNetworks")) { v -> update { it.copy(proxyNetworks = v) } }
                 ListField(stringResource(R.string.editor_manual_routes), profile.manualRoutes, error("manualRoutes")) { v -> update { it.copy(manualRoutes = v) } }
                 SwitchRow(stringResource(R.string.editor_enable_exit_node), profile.enableExitNode) { checked -> update { it.copy(enableExitNode = checked) } }
@@ -175,9 +210,17 @@ internal fun ProfileEditorScreen(
         item {
             SectionCard(title = stringResource(R.string.editor_vpn_portal), icon = Icons.Default.VpnKey) {
                 val portal = profile.vpnPortal
-                SwitchRow(stringResource(R.string.editor_enable_wireguard_portal), portal != null) { checked ->
-                    // Auto-fill safe defaults so users never end up with unusable portal values.
-                    update { it.copy(vpnPortal = if (checked) VpnPortal.generateDefault() else null) }
+                SwitchRow(stringResource(R.string.editor_enable_wireguard_portal), portal?.enabled == true) { checked ->
+                    update { current ->
+                        val currentPortal = current.vpnPortal
+                        current.copy(
+                            vpnPortal = when {
+                                currentPortal == null && checked -> VpnPortal.generateDefault()
+                                currentPortal != null -> currentPortal.copy(enabled = checked)
+                                else -> null
+                            }
+                        )
+                    }
                 }
                 if (portal != null) {
                     FormField(stringResource(R.string.editor_wireguard_listen), portal.wireguardListen, error("vpnPortal")) { v -> update { it.copy(vpnPortal = portal.copy(wireguardListen = v)) } }
@@ -275,6 +318,7 @@ internal fun ProfileEditorScreen(
                     listOf(
                         ChoiceOption(CompressionAlgo.None.name, stringResource(R.string.choice_compression_none)),
                         ChoiceOption(CompressionAlgo.Zstd.name, stringResource(R.string.choice_compression_zstd)),
+                        ChoiceOption(CompressionAlgo.Lzo.name, stringResource(R.string.choice_compression_lzo)),
                     ),
                 ) { v -> update { it.copy(dataCompressAlgo = CompressionAlgo.valueOf(v)) } }
                 SwitchRow(stringResource(R.string.editor_enable_ipv6), profile.enableIpv6) { c -> update { it.copy(enableIpv6 = c) } }
@@ -282,6 +326,10 @@ internal fun ProfileEditorScreen(
                 SwitchRow(stringResource(R.string.editor_bind_device), profile.bindDevice) { c -> update { it.copy(bindDevice = c) } }
                 SwitchRow(stringResource(R.string.editor_private_mode), profile.privateMode) { c -> update { it.copy(privateMode = c) } }
                 SwitchRow(stringResource(R.string.editor_relay_all_peer_rpc), profile.relayAllPeerRpc) { c -> update { it.copy(relayAllPeerRpc = c) } }
+                SwitchRow(stringResource(R.string.editor_prefer_peer_relay), profile.preferPeerRelay) { c -> update { it.copy(preferPeerRelay = c) } }
+                SwitchRow(stringResource(R.string.editor_enable_udp_fec), profile.enableUdpFec) { c -> update { it.copy(enableUdpFec = c) } }
+                SwitchRow(stringResource(R.string.editor_enable_udp_fec_kcp), profile.enableUdpFecKcp) { c -> update { it.copy(enableUdpFecKcp = c) } }
+                SwitchRow(stringResource(R.string.editor_enable_udp_fec_quic), profile.enableUdpFecQuic) { c -> update { it.copy(enableUdpFecQuic = c) } }
                 SwitchRow(stringResource(R.string.editor_proxy_forward_system), profile.proxyForwardBySystem) { c -> update { it.copy(proxyForwardBySystem = c) } }
                 SwitchRow(stringResource(R.string.editor_disable_relay_data), profile.disableRelayData) { c -> update { it.copy(disableRelayData = c) } }
                 SwitchRow(stringResource(R.string.editor_enable_udp_broadcast_relay), profile.enableUdpBroadcastRelay) { c -> update { it.copy(enableUdpBroadcastRelay = c) } }

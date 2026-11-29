@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import cc.ptoe.easytier.compose.R
 import cc.ptoe.easytier.compose.data.CompressionAlgo
 import cc.ptoe.easytier.compose.data.EasyTierProfile
+import cc.ptoe.easytier.compose.data.DnsConfig
 import cc.ptoe.easytier.compose.data.EncryptionAlgorithm
 import cc.ptoe.easytier.compose.data.GlobalSettings
 import cc.ptoe.easytier.compose.data.TunMode
@@ -49,6 +50,7 @@ import cc.ptoe.easytier.compose.ui.components.ListField
 import cc.ptoe.easytier.compose.ui.components.PeerListField
 import cc.ptoe.easytier.compose.ui.components.PortForwardListField
 import cc.ptoe.easytier.compose.ui.components.ProxyNetworkListField
+import cc.ptoe.easytier.compose.ui.components.DnsRecordListField
 import cc.ptoe.easytier.compose.ui.components.SettingsGroup
 import cc.ptoe.easytier.compose.ui.components.SwitchRow
 import cc.ptoe.easytier.compose.ui.components.VpnPortalClientListField
@@ -101,8 +103,19 @@ internal fun GlobalSettingsScreen(
                             }
                         }
                     }
-                    OverrideBoolField(stringResource(R.string.editor_use_dhcp), profile.dhcp, settings.dhcp) { onGlobalSettings(settings.copy(dhcp = it)) }
+                    OverrideBoolField(stringResource(R.string.editor_use_dhcp), profile.usesDhcpIpv4, settings.dhcp) {
+                        onGlobalSettings(settings.copy(dhcp = it, dhcpIpv4Cidr = if (it == false) "" else settings.dhcpIpv4Cidr))
+                    }
+                    OverrideStringField(stringResource(R.string.editor_dhcp_ipv4_cidr), profile.dhcpIpv4Cidr, settings.dhcpIpv4Cidr) {
+                        onGlobalSettings(settings.copy(dhcpIpv4Cidr = it))
+                    }
                     OverrideStringField(stringResource(R.string.editor_static_ipv4_cidr), profile.virtualIpv4, settings.virtualIpv4) { onGlobalSettings(settings.copy(virtualIpv4 = it)) }
+                    OverrideBoolField(stringResource(R.string.editor_use_dhcp_ipv6), profile.usesDhcpIpv6, settings.dhcpv6) {
+                        onGlobalSettings(settings.copy(dhcpv6 = it, dhcpIpv6Cidr = if (it == false) "" else settings.dhcpIpv6Cidr))
+                    }
+                    OverrideStringField(stringResource(R.string.editor_dhcp_ipv6_cidr), profile.dhcpIpv6Cidr, settings.dhcpIpv6Cidr) {
+                        onGlobalSettings(settings.copy(dhcpIpv6Cidr = it))
+                    }
                     OverrideStringField(stringResource(R.string.editor_static_ipv6_cidr), profile.virtualIpv6, settings.virtualIpv6) { onGlobalSettings(settings.copy(virtualIpv6 = it)) }
                 }
             }
@@ -132,6 +145,20 @@ internal fun GlobalSettingsScreen(
                     SectionHeader(stringResource(R.string.editor_routing))
                     OverrideBoolField(stringResource(R.string.editor_magic_dns), profile.enableMagicDns, settings.enableMagicDns) { onGlobalSettings(settings.copy(enableMagicDns = it)) }
                     OverrideStringField(stringResource(R.string.editor_tld_dns_zone), profile.tldDnsZone, settings.tldDnsZone) { onGlobalSettings(settings.copy(tldDnsZone = it)) }
+                    OverrideItem(
+                        label = stringResource(R.string.editor_dns_settings),
+                        profileSummary = profileSummaryCount(profile.dnsConfig?.records?.size ?: 0),
+                        overridden = settings.dnsConfig != null,
+                        onOverrideChange = { on -> onGlobalSettings(settings.copy(dnsConfig = if (on) profile.dnsConfig ?: DnsConfig() else null)) },
+                    ) {
+                        val dns = settings.dnsConfig ?: DnsConfig()
+                        FormField(stringResource(R.string.editor_dns_domain), dns.domain.orEmpty(), null) { value ->
+                            onGlobalSettings(settings.copy(dnsConfig = dns.copy(domain = value.ifBlank { null })))
+                        }
+                        DnsRecordListField(dns.records, null) { records ->
+                            onGlobalSettings(settings.copy(dnsConfig = dns.copy(records = records)))
+                        }
+                    }
                     OverrideItem(
                         label = stringResource(R.string.list_proxy_networks),
                         profileSummary = profileSummaryCount(profile.proxyNetworks.size),
@@ -191,6 +218,9 @@ internal fun GlobalSettingsScreen(
                     ) {
                         if (portal != null) {
                             FormField(stringResource(R.string.editor_wireguard_listen), portal.wireguardListen, null) { v -> onGlobalSettings(settings.copy(vpnPortal = portal.copy(wireguardListen = v))) }
+                            SwitchRow(stringResource(R.string.editor_enable_wireguard_portal), portal.enabled) { enabled ->
+                                onGlobalSettings(settings.copy(vpnPortal = portal.copy(enabled = enabled)))
+                            }
                             FormField(
                                 stringResource(R.string.editor_wireguard_private_key),
                                 portal.wireguardPrivateKey.orEmpty(),
@@ -293,6 +323,7 @@ internal fun GlobalSettingsScreen(
                         listOf(
                             ChoiceOption(CompressionAlgo.None.name, stringResource(R.string.choice_compression_none)),
                             ChoiceOption(CompressionAlgo.Zstd.name, stringResource(R.string.choice_compression_zstd)),
+                            ChoiceOption(CompressionAlgo.Lzo.name, stringResource(R.string.choice_compression_lzo)),
                         ),
                     ) { onGlobalSettings(settings.copy(dataCompressAlgo = it?.let(CompressionAlgo::valueOf))) }
                     OverrideBoolField(stringResource(R.string.editor_enable_ipv6), profile.enableIpv6, settings.enableIpv6) { onGlobalSettings(settings.copy(enableIpv6 = it)) }
@@ -303,6 +334,10 @@ internal fun GlobalSettingsScreen(
                     OverrideBoolField(stringResource(R.string.editor_proxy_forward_system), profile.proxyForwardBySystem, settings.proxyForwardBySystem) { onGlobalSettings(settings.copy(proxyForwardBySystem = it)) }
                     OverrideBoolField(stringResource(R.string.editor_disable_relay_data), profile.disableRelayData, settings.disableRelayData) { onGlobalSettings(settings.copy(disableRelayData = it)) }
                     OverrideBoolField(stringResource(R.string.editor_enable_udp_broadcast_relay), profile.enableUdpBroadcastRelay, settings.enableUdpBroadcastRelay) { onGlobalSettings(settings.copy(enableUdpBroadcastRelay = it)) }
+                    OverrideBoolField(stringResource(R.string.editor_prefer_peer_relay), profile.preferPeerRelay, settings.preferPeerRelay) { onGlobalSettings(settings.copy(preferPeerRelay = it)) }
+                    OverrideBoolField(stringResource(R.string.editor_enable_udp_fec), profile.enableUdpFec, settings.enableUdpFec) { onGlobalSettings(settings.copy(enableUdpFec = it)) }
+                    OverrideBoolField(stringResource(R.string.editor_enable_udp_fec_kcp), profile.enableUdpFecKcp, settings.enableUdpFecKcp) { onGlobalSettings(settings.copy(enableUdpFecKcp = it)) }
+                    OverrideBoolField(stringResource(R.string.editor_enable_udp_fec_quic), profile.enableUdpFecQuic, settings.enableUdpFecQuic) { onGlobalSettings(settings.copy(enableUdpFecQuic = it)) }
                 }
             }
         }

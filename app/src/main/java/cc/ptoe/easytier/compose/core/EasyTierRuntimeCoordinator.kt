@@ -26,6 +26,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -76,27 +77,30 @@ class EasyTierRuntimeCoordinator private constructor(
         }
     }
 
-    suspend fun start(profile: EasyTierProfile, globalSettings: GlobalSettings = GlobalSettings()): RuntimeStatus = mutex.withLock {
-        // Auto-fill hostname from the Android device name when the profile leaves it blank,
-        // so peers see a recognizable identity without forcing the user to configure it.
-        // Global overrides are merged on top afterwards; build/validate merge again
-        // internally, which is idempotent.
-        val effectiveProfile = globalSettings.mergeInto(profile.withDeviceHostnameIfBlank(context))
-        val errors = ProfileValidator().validate(effectiveProfile, globalSettings)
-        if (errors.isNotEmpty()) return@withLock failure(effectiveProfile, errors.values.first().resolve(context))
-        val toml = if (effectiveProfile.configServer == null) TomlConfigBuilder.build(effectiveProfile, globalSettings) else ""
-        stopLocked()
-        activeProfile = effectiveProfile
-        mutableStatus.value = RuntimeStatus(RuntimeState.STARTING, effectiveProfile.id, effectiveProfile.tunMode, null, null, null)
-        if (effectiveProfile.configServer != null && effectiveProfile.tunMode != TunMode.ROOT_TUN) {
-            return@withLock startManaged(effectiveProfile)
-        }
-        return@withLock when (effectiveProfile.tunMode) {
-            // No TUN mode: run the EasyTier core with no TUN device at all, in
-            // the app process. VpnService and RootTun are both skipped.
-            TunMode.NO_TUN -> startNoTun(effectiveProfile, toml)
-            TunMode.VPN_SERVICE -> startVpn(effectiveProfile, toml, globalSettings)
-            TunMode.ROOT_TUN -> startRoot(effectiveProfile, toml, globalSettings)
+    // Public lifecycle operations are main-safe; the scope only dispatches poll jobs.
+    suspend fun start(profile: EasyTierProfile, globalSettings: GlobalSettings = GlobalSettings()): RuntimeStatus = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            // Auto-fill hostname from the Android device name when the profile leaves it blank,
+            // so peers see a recognizable identity without forcing the user to configure it.
+            // Global overrides are merged on top afterwards; build/validate merge again
+            // internally, which is idempotent.
+            val effectiveProfile = globalSettings.mergeInto(profile.withDeviceHostnameIfBlank(context))
+            val errors = ProfileValidator().validate(effectiveProfile, globalSettings)
+            if (errors.isNotEmpty()) return@withLock failure(effectiveProfile, errors.values.first().resolve(context))
+            val toml = if (effectiveProfile.configServer == null) TomlConfigBuilder.build(effectiveProfile, globalSettings) else ""
+            stopLocked()
+            activeProfile = effectiveProfile
+            mutableStatus.value = RuntimeStatus(RuntimeState.STARTING, effectiveProfile.id, effectiveProfile.tunMode, null, null, null)
+            if (effectiveProfile.configServer != null && effectiveProfile.tunMode != TunMode.ROOT_TUN) {
+                return@withLock startManaged(effectiveProfile)
+            }
+            return@withLock when (effectiveProfile.tunMode) {
+                // No TUN mode: run the EasyTier core with no TUN device at all, in
+                // the app process. VpnService and RootTun are both skipped.
+                TunMode.NO_TUN -> startNoTun(effectiveProfile, toml)
+                TunMode.VPN_SERVICE -> startVpn(effectiveProfile, toml, globalSettings)
+                TunMode.ROOT_TUN -> startRoot(effectiveProfile, toml, globalSettings)
+            }
         }
     }
 
@@ -113,7 +117,9 @@ class EasyTierRuntimeCoordinator private constructor(
     fun startDetached(profile: EasyTierProfile, globalSettings: GlobalSettings = GlobalSettings()): Job =
         scope.launch { start(profile, globalSettings) }
 
-    suspend fun stop(): RuntimeStatus = mutex.withLock { stopLocked() }
+    suspend fun stop(): RuntimeStatus = withContext(Dispatchers.IO) {
+        mutex.withLock { stopLocked() }
+    }
 
     /**
      * Attempts to reconnect to a root daemon left running by a previous app process
@@ -125,21 +131,23 @@ class EasyTierRuntimeCoordinator private constructor(
      * Safe to call on every app launch: it is a no-op when no daemon is running
      * (state STOPPED) and when the active transport is VPN_SERVICE.
      */
-    suspend fun attachOrphanRoot(profileLookup: suspend (String) -> EasyTierProfile?) = mutex.withLock {
-        // Skip if a session is already active in this process.
-        if (activeProfile != null) return@withLock
-        val rootStatus = root.attach() ?: return@withLock
-        val profileId = rootStatus.profileId
-        val profile = if (profileId != null) profileLookup(profileId) else null
-        if (profile == null) {
-            // Profile was deleted while the app was gone — stop the orphan.
-            root.stop()
-            return@withLock
+    suspend fun attachOrphanRoot(profileLookup: suspend (String) -> EasyTierProfile?) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            // Skip if a session is already active in this process.
+            if (activeProfile != null) return@withLock
+            val rootStatus = root.attach() ?: return@withLock
+            val profileId = rootStatus.profileId
+            val profile = if (profileId != null) profileLookup(profileId) else null
+            if (profile == null) {
+                // Profile was deleted while the app was gone — stop the orphan.
+                root.stop()
+                return@withLock
+            }
+            activeProfile = profile
+            val status = root.adopt(rootStatus, profile)
+            mutableStatus.value = status
+            if (status.state == RuntimeState.RUNNING || status.state == RuntimeState.STARTING) pollRoot()
         }
-        activeProfile = profile
-        val status = root.adopt(rootStatus, profile)
-        mutableStatus.value = status
-        if (status.state == RuntimeState.RUNNING || status.state == RuntimeState.STARTING) pollRoot()
     }
 
     /**
@@ -156,51 +164,53 @@ class EasyTierRuntimeCoordinator private constructor(
     suspend fun attachRunningInstance(
         globalSettings: GlobalSettings,
         profileLookup: suspend (String) -> EasyTierProfile?,
-    ) = mutex.withLock {
-        if (activeProfile != null) return@withLock
-        val raw = runCatching { EasyTierJni.collectNetworkInfos(1) }.getOrNull() ?: return@withLock
-        val map = runCatching {
-            Json.parseToJsonElement(raw).jsonObject["map"]?.jsonObject
-        }.getOrNull() ?: return@withLock
-        if (map.isEmpty()) return@withLock
-        // Find the first running instance without an error.
-        val entry = map.entries.firstOrNull { (_, value) ->
-            val obj = value.jsonObject
-            obj["error_msg"]?.jsonPrimitive?.content.isNullOrBlank()
-        } ?: return@withLock
-        val profileId = entry.key
-        val profile = profileLookup(profileId) ?: run {
-            // Instance running but profile deleted — release it so it doesn't linger.
-            EasyTierJni.retainNetworkInstance(null)
-            return@withLock
-        }
-        activeProfile = profile
-        val info = raw.networkInfo(profileId)
-        when (profile.tunMode) {
-            // In-process no_tun adoption only applies to NO_TUN sessions.
-            TunMode.NO_TUN -> {
-                mutableStatus.value = RuntimeStatus(
-                    state = RuntimeState.RUNNING,
-                    profileId = profile.id,
-                    tunMode = profile.tunMode,
-                    virtualIpv4 = info?.virtualIpv4,
-                    tunDevice = null,
-                    error = null,
-                    peers = info?.peers.orEmpty(),
-                    hostname = info?.hostname,
-                    natType = info?.natType,
-                )
-                pollNoTun()
+    ) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (activeProfile != null) return@withLock
+            val raw = runCatching { EasyTierJni.collectNetworkInfos(1) }.getOrNull() ?: return@withLock
+            val map = runCatching {
+                Json.parseToJsonElement(raw).jsonObject["map"]?.jsonObject
+            }.getOrNull() ?: return@withLock
+            if (map.isEmpty()) return@withLock
+            // Find the first running instance without an error.
+            val entry = map.entries.firstOrNull { (_, value) ->
+                val obj = value.jsonObject
+                obj["error_msg"]?.jsonPrimitive?.content.isNullOrBlank()
+            } ?: return@withLock
+            val profileId = entry.key
+            val profile = profileLookup(profileId) ?: run {
+                // Instance running but profile deleted — release it so it doesn't linger.
+                EasyTierJni.retainNetworkInstance(null)
+                return@withLock
             }
-            TunMode.VPN_SERVICE -> {
-                val status = vpn.adopt(profile, info?.virtualIpv4, info?.routes.orEmpty())
-                mutableStatus.value = status
-                if (status.state == RuntimeState.RUNNING || status.state == RuntimeState.STARTING) pollVpn()
-            }
-            else -> {
-                // ROOT_TUN should not reach here (EasyTier runs in the root daemon
-                // process, not in-process). Clear state so attachOrphanRoot can handle it.
-                activeProfile = null
+            activeProfile = profile
+            val info = raw.networkInfo(profileId)
+            when (profile.tunMode) {
+                // In-process no_tun adoption only applies to NO_TUN sessions.
+                TunMode.NO_TUN -> {
+                    mutableStatus.value = RuntimeStatus(
+                        state = RuntimeState.RUNNING,
+                        profileId = profile.id,
+                        tunMode = profile.tunMode,
+                        virtualIpv4 = info?.virtualIpv4,
+                        tunDevice = null,
+                        error = null,
+                        peers = info?.peers.orEmpty(),
+                        hostname = info?.hostname,
+                        natType = info?.natType,
+                    )
+                    pollNoTun()
+                }
+                TunMode.VPN_SERVICE -> {
+                    val status = vpn.adopt(profile, info?.virtualIpv4, info?.routes.orEmpty())
+                    mutableStatus.value = status
+                    if (status.state == RuntimeState.RUNNING || status.state == RuntimeState.STARTING) pollVpn()
+                }
+                else -> {
+                    // ROOT_TUN should not reach here (EasyTier runs in the root daemon
+                    // process, not in-process). Clear state so attachOrphanRoot can handle it.
+                    activeProfile = null
+                }
             }
         }
     }
@@ -403,13 +413,13 @@ class EasyTierRuntimeCoordinator private constructor(
     }
 
     /**
-     * Refreshes the WireGuard VPN portal info for profiles that configured one.
+     * Refreshes the WireGuard VPN portal info for profiles with an enabled portal.
      * collectNetworkInfos does not include the portal client config, so it is
      * queried via VpnPortalRpc and attached to the current status. No-op when
-     * the portal is not configured or not started yet (fetch returns null).
+     * the portal is disabled or not started yet (fetch returns null).
      */
     private fun refreshWireGuardPortal(profile: EasyTierProfile) {
-        if (profile.vpnPortal == null) return
+        if (profile.vpnPortal?.enabled != true) return
         if (mutableStatus.value.state != RuntimeState.RUNNING) return
         WireGuardPortalClient.fetch(profile.id)?.let { portal ->
             mutableStatus.value = mutableStatus.value.copy(wireguardPortal = portal)

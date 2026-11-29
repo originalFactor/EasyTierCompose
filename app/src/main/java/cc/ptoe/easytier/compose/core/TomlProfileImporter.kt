@@ -9,6 +9,8 @@ import cc.ptoe.easytier.compose.data.AclGroupDeclare
 import cc.ptoe.easytier.compose.data.AclProtocol
 import cc.ptoe.easytier.compose.data.AclRule
 import cc.ptoe.easytier.compose.data.CompressionAlgo
+import cc.ptoe.easytier.compose.data.DnsConfig
+import cc.ptoe.easytier.compose.data.DnsRecord
 import cc.ptoe.easytier.compose.data.EasyTierProfile
 import cc.ptoe.easytier.compose.data.EncryptionAlgorithm
 import cc.ptoe.easytier.compose.data.ManagedCredential
@@ -96,6 +98,9 @@ object TomlProfileImporter {
                     virtualIpv4 = result.stringOr("ipv4")?.trim()?.takeIf { it.isNotEmpty() },
                     virtualIpv6 = result.stringOr("ipv6")?.trim()?.takeIf { it.isNotEmpty() },
                     dhcp = result.boolOr("dhcp", false),
+                    dhcpIpv4Cidr = result.stringOr("dhcp")?.trim()?.takeIf { it.isNotEmpty() },
+                    dhcpv6 = result.boolOr("dhcpv6", false),
+                    dhcpIpv6Cidr = result.stringOr("dhcpv6")?.trim()?.takeIf { it.isNotEmpty() },
                     proxyNetworks = result.arrayOfTables("proxy_network").mapNotNull { network ->
                         val cidr = network.stringOr("cidr")?.trim()?.takeIf { it.isNotEmpty() }
                             ?: return@mapNotNull null
@@ -108,6 +113,28 @@ object TomlProfileImporter {
                     manualRoutes = result.stringsOrEmpty("routes"),
                     exitNodes = result.stringsOrEmpty("exit_nodes"),
                     enableMagicDns = flags.boolOr("accept_dns", false),
+                    dnsConfig = result.getTable("dns")?.let { dns ->
+                        DnsConfig(
+                            domain = dns.stringOr("domain")?.trim()?.takeIf { it.isNotEmpty() },
+                            records = dns.arrayOfTables("zone").flatMap { zone ->
+                                zone.arrayOfTables("records").mapNotNull { record ->
+                                    val name = record.stringOr("name")?.trim()?.takeIf { it.isNotEmpty() }
+                                        ?: return@mapNotNull null
+                                    val type = record.stringOr("type")?.trim()?.takeIf { it.isNotEmpty() }
+                                        ?: return@mapNotNull null
+                                    val value = record.stringOr("value") ?: return@mapNotNull null
+                                    DnsRecord(
+                                        origin = zone.stringOr("origin").orEmpty(),
+                                        name = name,
+                                        type = type,
+                                        value = value,
+                                        zoneTtl = zone.longOr("ttl", -1).takeIf { it >= 0 }?.toInt(),
+                                        ttl = record.longOr("ttl", -1).takeIf { it >= 0 }?.toInt(),
+                                    )
+                                }
+                            },
+                        )
+                    },
                     tunMode = tunMode,
                     ipv6PublicAddrProvider = result.boolOr("ipv6_public_addr_provider", false),
                     ipv6PublicAddrAuto = result.boolOr("ipv6_public_addr_auto", false),
@@ -129,6 +156,7 @@ object TomlProfileImporter {
                         VpnPortal(
                             wireguardListen = portal.stringOr("wireguard_listen") ?: "0.0.0.0:11011",
                             wireguardPrivateKey = portal.stringOr("wireguard_private_key"),
+                            enabled = portal.boolOr("enabled", true),
                             clients = portal.arrayOfTables("clients").mapNotNull { client ->
                                 val name = client.stringOr("name")?.trim()?.takeIf { it.isNotEmpty() }
                                     ?: return@mapNotNull null
@@ -164,6 +192,10 @@ object TomlProfileImporter {
                     lazyP2p = flags.boolOr("lazy_p2p", false),
                     needP2p = flags.boolOr("need_p2p", false),
                     relayAllPeerRpc = flags.boolOr("relay_all_peer_rpc", false),
+                    preferPeerRelay = flags.boolOr("prefer_peer_relay", false),
+                    enableUdpFec = flags.boolOr("enable_udp_fec", false),
+                    enableUdpFecKcp = flags.boolOr("enable_udp_fec_kcp", false),
+                    enableUdpFecQuic = flags.boolOr("enable_udp_fec_quic", false),
                     disableTcpHolePunching = flags.boolOr("disable_tcp_hole_punching", false),
                     disableUdpHolePunching = flags.boolOr("disable_udp_hole_punching", false),
                     disableSymHolePunching = flags.boolOr("disable_sym_hole_punching", false),
@@ -278,6 +310,7 @@ object TomlProfileImporter {
 
     private fun parseCompression(value: String): CompressionAlgo = when (value.trim().lowercase()) {
         "zstd" -> CompressionAlgo.Zstd
+        "lzo" -> CompressionAlgo.Lzo
         else -> CompressionAlgo.None
     }
 

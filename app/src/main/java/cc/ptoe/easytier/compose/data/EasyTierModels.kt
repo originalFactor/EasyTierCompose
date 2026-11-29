@@ -13,6 +13,7 @@ enum class TunMode {
 enum class CompressionAlgo {
     None,
     Zstd,
+    Lzo,
 }
 
 @Serializable
@@ -59,6 +60,7 @@ data class VpnPortalClient(
 data class VpnPortal(
     val wireguardListen: String = "0.0.0.0:11011",
     val wireguardPrivateKey: String? = null,
+    val enabled: Boolean = true,
     val clients: List<VpnPortalClient> = emptyList(),
 ) {
     companion object {
@@ -73,12 +75,28 @@ data class VpnPortal(
             clients = listOf(
                 VpnPortalClient(
                     name = "default",
-                    virtualIp = "100.${random.nextInt(64, 128)}.${random.nextInt(0, 256)}.2",
+                    virtualIp = "100.${random.nextInt(64, 128)}.${random.nextInt(0, 256)}.2/32",
                 ),
             ),
         )
     }
 }
+@Serializable
+data class DnsRecord(
+    val origin: String,
+    val name: String,
+    val type: String,
+    val value: String,
+    val zoneTtl: Int? = null,
+    val ttl: Int? = null,
+)
+
+@Serializable
+data class DnsConfig(
+    val domain: String? = null,
+    val records: List<DnsRecord> = emptyList(),
+)
+
 
 @Serializable
 data class SecureMode(
@@ -207,11 +225,15 @@ data class EasyTierProfile(
     val virtualIpv4: String?,
     val virtualIpv6: String? = null,
     val dhcp: Boolean,
+    val dhcpIpv4Cidr: String? = null,
+    val dhcpv6: Boolean = false,
+    val dhcpIpv6Cidr: String? = null,
     val proxyNetworks: List<ProxyNetwork> = emptyList(),
     val manualRoutes: List<String> = emptyList(),
     val exitNodes: List<String> = emptyList(),
     val enableMagicDns: Boolean,
     val tunMode: TunMode,
+    val dnsConfig: DnsConfig? = null,
     // IPv6 public address provider
     val ipv6PublicAddrProvider: Boolean = false,
     val ipv6PublicAddrAuto: Boolean = false,
@@ -243,6 +265,10 @@ data class EasyTierProfile(
     val lazyP2p: Boolean = false,
     val needP2p: Boolean = false,
     val relayAllPeerRpc: Boolean = false,
+    val preferPeerRelay: Boolean = false,
+    val enableUdpFec: Boolean = false,
+    val enableUdpFecKcp: Boolean = false,
+    val enableUdpFecQuic: Boolean = false,
     val disableTcpHolePunching: Boolean = false,
     val disableUdpHolePunching: Boolean = false,
     val disableSymHolePunching: Boolean = false,
@@ -283,7 +309,10 @@ data class EasyTierProfile(
     val managedCredentials: List<ManagedCredential> = emptyList(),
     val credentialFile: String? = null,
     val configServer: ConfigServerSettings? = null,
-)
+) {
+    val usesDhcpIpv4: Boolean get() = dhcp || !dhcpIpv4Cidr.isNullOrBlank()
+    val usesDhcpIpv6: Boolean get() = dhcpv6 || !dhcpIpv6Cidr.isNullOrBlank()
+}
 
 /**
  * Global overrides applied on top of every profile.
@@ -305,6 +334,9 @@ data class GlobalSettings(
     val virtualIpv4: String? = null,
     val virtualIpv6: String? = null,
     val dhcp: Boolean? = null,
+    val dhcpIpv4Cidr: String? = null,
+    val dhcpv6: Boolean? = null,
+    val dhcpIpv6Cidr: String? = null,
     // Network & peers
     val peers: List<Peer>? = null,
     val listeners: List<String>? = null,
@@ -312,6 +344,7 @@ data class GlobalSettings(
     // Routing
     val enableMagicDns: Boolean? = null,
     val tldDnsZone: String? = null,
+    val dnsConfig: DnsConfig? = null,
     val proxyNetworks: List<ProxyNetwork>? = null,
     val manualRoutes: List<String>? = null,
     val enableExitNode: Boolean? = null,
@@ -342,6 +375,10 @@ data class GlobalSettings(
     val bindDevice: Boolean? = null,
     val privateMode: Boolean? = null,
     val relayAllPeerRpc: Boolean? = null,
+    val preferPeerRelay: Boolean? = null,
+    val enableUdpFec: Boolean? = null,
+    val enableUdpFecKcp: Boolean? = null,
+    val enableUdpFecQuic: Boolean? = null,
     val proxyForwardBySystem: Boolean? = null,
     val disableRelayData: Boolean? = null,
     val enableUdpBroadcastRelay: Boolean? = null,
@@ -385,11 +422,15 @@ fun GlobalSettings.mergeInto(profile: EasyTierProfile): EasyTierProfile = profil
     virtualIpv4 = virtualIpv4 ?: profile.virtualIpv4,
     virtualIpv6 = virtualIpv6 ?: profile.virtualIpv6,
     dhcp = dhcp ?: profile.dhcp,
+    dhcpIpv4Cidr = dhcpIpv4Cidr ?: profile.dhcpIpv4Cidr,
+    dhcpv6 = dhcpv6 ?: profile.dhcpv6,
+    dhcpIpv6Cidr = dhcpIpv6Cidr ?: profile.dhcpIpv6Cidr,
     peers = peers ?: profile.peers,
     listeners = listeners ?: profile.listeners,
     mappedListeners = mappedListeners ?: profile.mappedListeners,
     enableMagicDns = enableMagicDns ?: profile.enableMagicDns,
     tldDnsZone = tldDnsZone ?: profile.tldDnsZone,
+    dnsConfig = dnsConfig ?: profile.dnsConfig,
     proxyNetworks = proxyNetworks ?: profile.proxyNetworks,
     manualRoutes = manualRoutes ?: profile.manualRoutes,
     enableExitNode = enableExitNode ?: profile.enableExitNode,
@@ -416,6 +457,10 @@ fun GlobalSettings.mergeInto(profile: EasyTierProfile): EasyTierProfile = profil
     bindDevice = bindDevice ?: profile.bindDevice,
     privateMode = privateMode ?: profile.privateMode,
     relayAllPeerRpc = relayAllPeerRpc ?: profile.relayAllPeerRpc,
+    preferPeerRelay = preferPeerRelay ?: profile.preferPeerRelay,
+    enableUdpFec = enableUdpFec ?: profile.enableUdpFec,
+    enableUdpFecKcp = enableUdpFecKcp ?: profile.enableUdpFecKcp,
+    enableUdpFecQuic = enableUdpFecQuic ?: profile.enableUdpFecQuic,
     proxyForwardBySystem = proxyForwardBySystem ?: profile.proxyForwardBySystem,
     disableRelayData = disableRelayData ?: profile.disableRelayData,
     enableUdpBroadcastRelay = enableUdpBroadcastRelay ?: profile.enableUdpBroadcastRelay,

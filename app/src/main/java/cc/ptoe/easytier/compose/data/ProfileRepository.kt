@@ -4,7 +4,10 @@ import android.content.Context
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -19,17 +22,20 @@ class ProfileRepository(private val context: Context) {
     private val selectedProfileKey = stringPreferencesKey("selected_profile_id")
     private val json = Json { ignoreUnknownKeys = true }
 
-    val profiles: Flow<List<EasyTierProfile>> = context.easyTierProfilesDataStore.data.map { preferences ->
-        val raw = preferences[profilesKey] ?: return@map emptyList()
-        runCatching { json.decodeFromString(ListSerializer(EasyTierProfile.serializer()), raw) }
-            .getOrElse {
-                context.easyTierProfilesDataStore.edit { mutable ->
-                    mutable[corruptProfilesKey] = raw
-                    mutable.remove(profilesKey)
+    val profiles: Flow<List<EasyTierProfile>> = context.easyTierProfilesDataStore.data
+        .map { it[profilesKey] }
+        .distinctUntilChanged()
+        .map { raw ->
+            if (raw == null) return@map emptyList()
+            runCatching { json.decodeFromString(ListSerializer(EasyTierProfile.serializer()), raw) }
+                .getOrElse {
+                    context.easyTierProfilesDataStore.edit { mutable ->
+                        mutable[corruptProfilesKey] = raw
+                        mutable.remove(profilesKey)
+                    }
+                    emptyList()
                 }
-                emptyList()
-            }
-    }
+        }.flowOn(Dispatchers.Default)
 
     val selectedProfileId: Flow<String?> = context.easyTierProfilesDataStore.data.map { it[selectedProfileKey] }
 
@@ -93,7 +99,7 @@ class GlobalSettingsRepository(private val context: Context) {
         } ?: GlobalSettings(
             tunDeviceName = preferences[legacyTunDeviceNameKey],
         )
-    }
+    }.flowOn(Dispatchers.Default)
 
     suspend fun update(settings: GlobalSettings) {
         context.easyTierGlobalSettingsDataStore.edit { preferences ->

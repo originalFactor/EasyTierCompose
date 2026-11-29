@@ -13,6 +13,8 @@ import cc.ptoe.easytier.compose.data.AclGroupDeclare
 import cc.ptoe.easytier.compose.data.AclProtocol
 import cc.ptoe.easytier.compose.data.AclRule
 import cc.ptoe.easytier.compose.data.CompressionAlgo
+import cc.ptoe.easytier.compose.data.DnsConfig
+import cc.ptoe.easytier.compose.data.DnsRecord
 import cc.ptoe.easytier.compose.data.EasyTierProfile
 import cc.ptoe.easytier.compose.data.EncryptionAlgorithm
 import cc.ptoe.easytier.compose.data.GlobalSettings
@@ -176,7 +178,7 @@ class ProfileConfigTest {
             portForwards = listOf(PortForward(bindAddr = "0.0.0.0:8080", dstAddr = "10.0.0.1:80", proto = "tcp")),
             vpnPortal = VpnPortal(
                 wireguardListen = "0.0.0.0:51820",
-                clients = listOf(VpnPortalClient(name = "alice", virtualIp = "10.99.0.10")),
+                clients = listOf(VpnPortalClient(name = "alice", virtualIp = "10.99.0.10/32")),
             ),
             stunServers = listOf("stun://stun.l.google.com:19302"),
             dataCompressAlgo = CompressionAlgo.Zstd,
@@ -213,7 +215,7 @@ class ProfileConfigTest {
                     clients = listOf(
                         VpnPortalClient(
                             name = "a",
-                            virtualIp = "10.0.0.1/24"
+                            virtualIp = "10.0.0.1"
                         )
                     )
                 )
@@ -227,7 +229,7 @@ class ProfileConfigTest {
                     clients = listOf(
                         VpnPortalClient(
                             name = "  ",
-                            virtualIp = "10.0.0.1"
+                            virtualIp = "10.0.0.1/32"
                         )
                     )
                 )
@@ -241,8 +243,8 @@ class ProfileConfigTest {
                     clients = listOf(
                         VpnPortalClient(
                             name = "a",
-                            virtualIp = "10.0.0.1"
-                        ), VpnPortalClient(name = "a", virtualIp = "10.0.0.2")
+                            virtualIp = "10.0.0.1/32"
+                        ), VpnPortalClient(name = "a", virtualIp = "10.0.0.2/32")
                     )
                 )
             ),
@@ -255,8 +257,8 @@ class ProfileConfigTest {
                     clients = listOf(
                         VpnPortalClient(
                             name = "a",
-                            virtualIp = "10.0.0.1"
-                        ), VpnPortalClient(name = "b", virtualIp = "10.0.0.1")
+                            virtualIp = "10.0.0.1/32"
+                        ), VpnPortalClient(name = "b", virtualIp = "10.0.0.1/32")
                     )
                 )
             ),
@@ -308,6 +310,85 @@ class ProfileConfigTest {
     }
 
     @Test
+    fun `toml builder emits DHCP CIDRs DNS records and current transport flags`() {
+        val profile = profile().copy(
+            virtualIpv4 = "10.10.0.2/24",
+            virtualIpv6 = "fd00::2/64",
+            dhcpIpv4Cidr = "10.10.0.0/24",
+            dhcpIpv6Cidr = "fd00::/64",
+            dnsConfig = DnsConfig(
+                domain = "mesh.example.",
+                records = listOf(DnsRecord("mesh.example.", "nas", "A", "10.10.0.8", 60, 300)),
+            ),
+            dataCompressAlgo = CompressionAlgo.Lzo,
+            preferPeerRelay = true,
+            enableUdpFec = true,
+            enableUdpFecKcp = true,
+            enableUdpFecQuic = true,
+        )
+        val toml = TomlConfigBuilder.build(profile)
+
+        assertTrue(toml.contains("dhcp = \"10.10.0.0/24\""))
+        assertTrue(toml.contains("dhcpv6 = \"fd00::/64\""))
+        assertFalse(toml.contains("ipv4 = \"10.10.0.2/24\""))
+        assertFalse(toml.contains("ipv6 = \"fd00::2/64\""))
+        assertTrue(toml.contains("[dns]"))
+        assertTrue(toml.contains("domain = \"mesh.example.\""))
+        assertTrue(toml.contains("[[dns.zone]]"))
+        assertTrue(toml.contains("records = [{ name = \"nas\", type = \"A\", value = \"10.10.0.8\", ttl = 300 }]"))
+        assertTrue(toml.contains("data_compress_algo = \"Lzo\""))
+        assertTrue(toml.contains("prefer_peer_relay = true"))
+        assertTrue(toml.contains("enable_udp_fec = true"))
+        assertTrue(toml.contains("enable_udp_fec_kcp = true"))
+        assertTrue(toml.contains("enable_udp_fec_quic = true"))
+    }
+
+    @Test
+    fun `validator enforces Core DHCP IPv4 and IPv6 CIDR constraints`() {
+        val invalid = profile().copy(dhcpIpv4Cidr = "10.0.0.0/31", dhcpIpv6Cidr = "fe80::/64")
+        val invalidErrors = ProfileValidator(NativeConfigParser { null }).validate(invalid)
+        assertTrue(invalidErrors.containsKey("dhcpIpv4Cidr"))
+        assertTrue(invalidErrors.containsKey("dhcpIpv6Cidr"))
+
+        val valid = profile().copy(dhcpIpv4Cidr = "10.0.0.0/30", dhcpIpv6Cidr = "fd00::/126")
+        val validErrors = ProfileValidator(NativeConfigParser { null }).validate(valid)
+        assertFalse(validErrors.containsKey("dhcpIpv4Cidr"))
+        assertFalse(validErrors.containsKey("dhcpIpv6Cidr"))
+
+        val globalUnicast = profile().copy(dhcpIpv6Cidr = "2001:db8::/126")
+        val globalUnicastErrors = ProfileValidator(NativeConfigParser { null }).validate(globalUnicast)
+        assertFalse(globalUnicastErrors.containsKey("dhcpIpv6Cidr"))
+    }
+
+    @Test
+    fun `global overrides serialize DHCP DNS and transport compatibility fields`() {
+        val toml = TomlConfigBuilder.build(
+            profile(),
+            GlobalSettings(
+                dhcp = true,
+                dhcpIpv4Cidr = "10.0.0.0/24",
+                dhcpv6 = true,
+                dhcpIpv6Cidr = "fd00::/64",
+                dnsConfig = DnsConfig(domain = "mesh.example."),
+                dataCompressAlgo = CompressionAlgo.Lzo,
+                preferPeerRelay = true,
+                enableUdpFec = true,
+                enableUdpFecKcp = true,
+                enableUdpFecQuic = true,
+            ),
+        )
+
+        assertTrue(toml.contains("dhcp = \"10.0.0.0/24\""))
+        assertTrue(toml.contains("dhcpv6 = \"fd00::/64\""))
+        assertTrue(toml.contains("[dns]"))
+        assertTrue(toml.contains("data_compress_algo = \"Lzo\""))
+        assertTrue(toml.contains("prefer_peer_relay = true"))
+        assertTrue(toml.contains("enable_udp_fec = true"))
+        assertTrue(toml.contains("enable_udp_fec_kcp = true"))
+        assertTrue(toml.contains("enable_udp_fec_quic = true"))
+    }
+
+    @Test
     fun `toml builder emits port forward and vpn portal sections`() {
         val p = profile().copy(
             portForwards = listOf(PortForward(bindAddr = "0.0.0.0:8080", dstAddr = "10.0.0.1:80", proto = "tcp")),
@@ -317,7 +398,7 @@ class ProfileConfigTest {
                 clients = listOf(
                     VpnPortalClient(
                         name = "alice",
-                        virtualIp = "10.99.0.10",
+                        virtualIp = "10.99.0.10/32",
                         groups = listOf("staff")
                     )
                 ),
@@ -329,11 +410,14 @@ class ProfileConfigTest {
         assertTrue(toml.contains("[vpn_portal_config]"))
         assertTrue(toml.contains("wireguard_listen = \"0.0.0.0:51820\""))
         assertTrue(toml.contains("wireguard_private_key = \"wg-key\""))
+        assertTrue(toml.contains("enabled = true"))
         assertTrue(toml.contains("[[vpn_portal_config.clients]]"))
         assertTrue(toml.contains("name = \"alice\""))
-        assertTrue(toml.contains("virtual_ip = \"10.99.0.10\""))
+        assertTrue(toml.contains("virtual_ip = \"10.99.0.10/32\""))
         assertTrue(toml.contains("groups = [\"staff\"]"))
         assertFalse(toml.contains("client_cidr"))
+        val disabledPortal = p.copy(vpnPortal = p.vpnPortal?.copy(enabled = false))
+        assertFalse(TomlConfigBuilder.rootTunSpec(disabledPortal, GlobalSettings()).wireguardPortal)
     }
 
     @Test

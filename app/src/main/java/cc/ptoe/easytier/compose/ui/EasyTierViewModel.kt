@@ -14,6 +14,7 @@ import cc.ptoe.easytier.compose.data.ProfileRepository
 import cc.ptoe.easytier.compose.data.RuntimeState
 import cc.ptoe.easytier.compose.data.RuntimeStatus
 import cc.ptoe.easytier.compose.data.TunMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class EasyTierUiState(
     val profiles: List<EasyTierProfile> = emptyList(),
@@ -105,11 +107,16 @@ class EasyTierViewModel(
 
     fun saveDraft() = viewModelScope.launch {
         val value = draft.value ?: return@launch
+        val settings = globalSettings.value
+        val validation = withContext(Dispatchers.IO) {
+            ProfileValidator().validate(value, settings)
+        }
+        // Validation suspends: never save or report errors for a replaced draft.
+        if (draft.value !== value || globalSettings.value != settings) return@launch
         if (state.value.runtime.profileId == value.id && state.value.runtime.state in setOf(RuntimeState.STARTING, RuntimeState.RUNNING)) {
             errors.value = mapOf("form" to ValidationMessage.Resource(R.string.error_disconnect_before_save))
             return@launch
         }
-        val validation = ProfileValidator().validate(value, globalSettings.value)
         if (validation.isNotEmpty()) { errors.value = validation; return@launch }
         repository.save(value)
         selectedId.value = value.id

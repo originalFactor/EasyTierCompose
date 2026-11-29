@@ -10,9 +10,11 @@ import cc.ptoe.easytier.compose.data.GlobalSettings
 import cc.ptoe.easytier.compose.data.RuntimeState
 import cc.ptoe.easytier.compose.data.RuntimeStatus
 import cc.ptoe.easytier.compose.transport.RuntimeTransport
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 
 class VpnTunTransport(
     private val context: Context,
@@ -48,7 +50,7 @@ class VpnTunTransport(
         activeMtu = profile.mtu
         establishedIpv4Cidr = null
         establishedRoutes = emptyList()
-        val ipv4Cidr = profile.virtualIpv4?.takeIf { !profile.dhcp }
+        val ipv4Cidr = profile.virtualIpv4?.takeIf { !profile.usesDhcpIpv4 }
         val prepared = VpnService.prepare(context)
         if (prepared != null) {
             // Synchronously request VPN permission. In the foreground this launches
@@ -56,7 +58,9 @@ class VpnTunTransport(
             // context (e.g. boot) the no-op requester returns false and we surface
             // an ERROR — the user must open the app once to grant permission.
             mutableStatus.value = RuntimeStatus(RuntimeState.STARTING, profile.id, profile.tunMode, null, null, null)
-            val granted = permissionRequester.request(prepared)
+            val granted = withContext(Dispatchers.Main.immediate) {
+                permissionRequester.request(prepared)
+            }
             if (!granted) {
                 return RuntimeStatus(RuntimeState.ERROR, profile.id, profile.tunMode, null, null, context.getString(R.string.error_vpn_permission_denied))
                     .also { running = false; mutableStatus.value = it }

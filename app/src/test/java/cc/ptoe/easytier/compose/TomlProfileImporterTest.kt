@@ -12,6 +12,8 @@ import cc.ptoe.easytier.compose.data.AclGroupDeclare
 import cc.ptoe.easytier.compose.data.AclProtocol
 import cc.ptoe.easytier.compose.data.AclRule
 import cc.ptoe.easytier.compose.data.CompressionAlgo
+import cc.ptoe.easytier.compose.data.DnsConfig
+import cc.ptoe.easytier.compose.data.DnsRecord
 import cc.ptoe.easytier.compose.data.EasyTierProfile
 import cc.ptoe.easytier.compose.data.EncryptionAlgorithm
 import cc.ptoe.easytier.compose.data.ManagedCredential
@@ -78,6 +80,25 @@ class TomlProfileImporterTest {
     }
 
     @Test
+    fun `imports portal as enabled when legacy TOML omits enabled`() {
+        val profile = importSuccess(
+            """
+                [network_identity]
+                network_name = "mesh"
+                network_secret = "secret"
+
+                [vpn_portal_config]
+                wireguard_listen = "0.0.0.0:11011"
+                [[vpn_portal_config.clients]]
+                name = "phone"
+                virtual_ip = "100.64.0.5/32"
+            """.trimIndent()
+        )
+
+        assertTrue(profile.vpnPortal?.enabled == true)
+    }
+
+    @Test
     fun `imports nested sections - peers, portal, credentials, acl`() {
         val toml = """
             instance_name = "gateway"
@@ -100,12 +121,13 @@ class TomlProfileImporterTest {
             proto = "tcp"
 
             [vpn_portal_config]
+            enabled = false
             wireguard_listen = "0.0.0.0:11011"
             wireguard_private_key = "wg-priv"
 
             [[vpn_portal_config.clients]]
             name = "phone"
-            virtual_ip = "100.64.0.5"
+            virtual_ip = "100.64.0.5/32"
             groups = ["mobile"]
 
             [secure_mode]
@@ -148,7 +170,8 @@ class TomlProfileImporterTest {
             VpnPortal(
                 wireguardListen = "0.0.0.0:11011",
                 wireguardPrivateKey = "wg-priv",
-                clients = listOf(VpnPortalClient(name = "phone", virtualIp = "100.64.0.5", groups = listOf("mobile"))),
+                enabled = false,
+                clients = listOf(VpnPortalClient(name = "phone", virtualIp = "100.64.0.5/32", groups = listOf("mobile"))),
             ),
             profile.vpnPortal,
         )
@@ -195,21 +218,34 @@ class TomlProfileImporterTest {
             mappedListeners = listOf("tcp://198.51.100.1:11010"),
             virtualIpv4 = "10.10.0.2/24",
             virtualIpv6 = "fd00::2/64",
-            dhcp = false,
+            dhcp = true,
+            dhcpIpv4Cidr = "10.10.0.0/24",
+            dhcpIpv6Cidr = "fd00::/64",
             proxyNetworks = listOf(ProxyNetwork(cidr = "192.168.0.0/16", allow = listOf("tcp"))),
             manualRoutes = listOf("10.20.0.0/16"),
             exitNodes = listOf("10.10.0.9"),
             enableMagicDns = true,
             tunMode = TunMode.ROOT_TUN,
-            ipv6PublicAddrProvider = true,
+            dnsConfig = DnsConfig(
+                domain = "lab.example.",
+                records = listOf(DnsRecord("lab.example.", "nas", "A", "10.10.0.8", 60, 300)),
+            ),
+            vpnPortal = VpnPortal(
+                enabled = false,
+                clients = listOf(VpnPortalClient(name = "portal", virtualIp = "100.64.0.6/32")),
+            ),
             ipv6PublicAddrPrefix = "2001:db8::/64",
             portForwards = listOf(PortForward("0.0.0.0:8080", "10.10.0.9:80", "tcp")),
             socks5Proxy = "socks5://0.0.0.0:1080",
             secureMode = SecureMode(enabled = true, localPrivateKey = "priv", localPublicKey = "pub"),
             stunServers = listOf("stun.example.com:3478"),
             tldDnsZone = "et.net.",
-            dataCompressAlgo = CompressionAlgo.Zstd,
+            dataCompressAlgo = CompressionAlgo.Lzo,
             encryptionAlgorithm = EncryptionAlgorithm.Aes256Gcm,
+            preferPeerRelay = true,
+            enableUdpFec = true,
+            enableUdpFecKcp = true,
+            enableUdpFecQuic = true,
             foreignRelayBpsLimit = 12_345L,
             instanceRecvBpsLimit = 67_890L,
             socketMark = 131_072L,

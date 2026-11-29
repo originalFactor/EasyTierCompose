@@ -30,3 +30,18 @@ Dependency keep rules remain enabled.
 
 Keep the matching `app/build/outputs/mapping/release/mapping.txt` to decode obfuscated stack traces.
 After changing optimization settings, test Root service startup and the VPN transport on a device.
+
+## UI responsiveness
+
+The coordinator dispatches start, stop, and session adoption to `Dispatchers.IO` before acquiring its lifecycle mutex.
+Its polling scope alone does not move work out of a caller's `viewModelScope` coroutine.
+VPN consent switches back to `Dispatchers.Main.immediate`; libsu binding keeps its existing main-thread dispatch.
+Save validation also runs on IO because it invokes the native parser. Results are discarded if the draft or global settings changed during validation.
+TOML imports and profile/settings JSON decoding run on `Dispatchers.Default`.
+Profile selection changes do not re-decode unchanged profile JSON.
+
+For performance comparisons, use the same device, data, and compilation state with an optimized release build, without an attached debugger.
+Debug-build ART verification/JIT pauses and emulator system contention are not reliable release-performance measurements.
+Check cold startup, opening Profiles and its add menu, importing TOML, saving a profile, and connecting/disconnecting separately.
+Verify that VPN consent still opens and cancellation/denial leaves no active VPN; test root adoption and disconnect on a rooted device.
+Keep frame timings and a system trace when measuring an improvement; logcat's skipped-frame messages alone cannot attribute the time to a specific method.

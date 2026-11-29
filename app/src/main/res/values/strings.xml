@@ -35,6 +35,7 @@
     <string name="content_delete_network">Delete network</string>
     <string name="content_edit_forward">Edit forward</string>
     <string name="content_delete_forward">Delete forward</string>
+    <string name="content_delete_dns_record">Delete DNS record</string>
     <string name="content_edit_chain">Edit chain</string>
     <string name="content_delete_chain">Delete chain</string>
     <string name="content_edit_group">Edit group</string>
@@ -160,6 +161,9 @@
     <string name="editor_network_name">Network name</string>
     <string name="editor_network_secret">Network secret</string>
     <string name="editor_use_dhcp">Use DHCP</string>
+    <string name="editor_dhcp_ipv4_cidr">DHCP IPv4 CIDR</string>
+    <string name="editor_use_dhcp_ipv6">Use DHCPv6</string>
+    <string name="editor_dhcp_ipv6_cidr">DHCPv6 CIDR</string>
     <string name="editor_static_ipv4_cidr">Static IPv4 CIDR</string>
     <string name="editor_static_ipv6_cidr">Static IPv6 CIDR</string>
     <string name="editor_network_peers">Network &amp; Peers</string>
@@ -167,7 +171,10 @@
     <string name="editor_mapped_listeners">Mapped listeners</string>
     <string name="editor_routing">Routing</string>
     <string name="editor_magic_dns">Magic DNS</string>
-    <string name="editor_tld_dns_zone">TLD DNS zone</string>
+    <string name="editor_tld_dns_zone">Legacy TLD DNS zone (deprecated)</string>
+    <string name="editor_dns_settings">Custom DNS records</string>
+    <string name="editor_dns_domain">DNS domain</string>
+    <string name="editor_dns_records">DNS records</string>
     <string name="editor_manual_routes">Manual routes</string>
     <string name="editor_enable_exit_node">Enable exit node</string>
     <string name="editor_exit_nodes">Exit nodes</string>
@@ -211,6 +218,10 @@
     <string name="editor_proxy_forward_system">Proxy forward by system</string>
     <string name="editor_disable_relay_data">Disable relay data</string>
     <string name="editor_enable_udp_broadcast_relay">Enable UDP broadcast relay</string>
+    <string name="editor_prefer_peer_relay">Prefer peer relay</string>
+    <string name="editor_enable_udp_fec">Enable UDP FEC</string>
+    <string name="editor_enable_udp_fec_kcp">Enable UDP FEC for KCP</string>
+    <string name="editor_enable_udp_fec_quic">Enable UDP FEC for QUIC</string>
     <string name="editor_flags_p2p">Flags &#8212; P2P</string>
     <string name="editor_disable_p2p">Disable P2P</string>
     <string name="editor_p2p_only">P2P only</string>
@@ -269,13 +280,27 @@
     <string name="list_add_portal_client">Add portal client</string>
     <string name="list_edit_portal_client">Edit portal client</string>
     <string name="list_portal_client_name">Client name</string>
-    <string name="list_portal_client_virtual_ip">Virtual IP</string>
+    <string name="list_portal_client_virtual_ip">Virtual IPv4 CIDR</string>
     <string name="list_portal_client_groups">Groups (comma separated)</string>
     <string name="list_no_portal_clients">No portal clients yet.</string>
     <string name="list_portal_client_summary">%1$s → %2$s</string>
+    <string name="list_dns_records">DNS records</string>
+    <string name="list_add_dns_record">Add DNS record</string>
+    <string name="list_edit_dns_record">Edit DNS record</string>
+    <string name="list_dns_record_origin">Zone origin</string>
+    <string name="list_dns_record_name">Record name</string>
+    <string name="list_dns_record_type">Record type</string>
+    <string name="list_dns_record_value">Record value</string>
+    <string name="list_dns_record_zone_ttl">Zone TTL (seconds, optional)</string>
+    <string name="list_dns_record_ttl">Record TTL (seconds, optional)</string>
+    <string name="list_no_dns_records">No DNS records yet.</string>
     <plurals name="portal_client_count">
         <item quantity="one">%1$d client</item>
         <item quantity="other">%1$d clients</item>
+    </plurals>
+    <plurals name="dns_record_count">
+        <item quantity="one">%1$d DNS record</item>
+        <item quantity="other">%1$d DNS records</item>
     </plurals>
 
     <string name="list_acl_chains">ACL chains</string>
@@ -366,9 +391,11 @@
     <string name="error_tld_dns_zone_required">TLD DNS zone is required</string>
     <string name="error_ipv4_cidr_required_dhcp_off">A valid IPv4 CIDR is required when DHCP is off</string>
     <string name="error_invalid_ipv6_cidr">Invalid IPv6 CIDR</string>
+    <string name="error_invalid_dhcp_ipv4_cidr">Use an IPv4 CIDR with a prefix from /0 through /30</string>
+    <string name="error_invalid_dhcp_ipv6_cidr">Use a ULA (fc00::/7) or global-unicast (2000::/3) CIDR with a prefix no longer than /126</string>
     <string name="error_invalid_wireguard_listen">Invalid WireGuard listen address</string>
     <string name="error_portal_client_name_required">Every portal client needs a name</string>
-    <string name="error_portal_client_invalid_ip">Every portal client needs a valid IPv4 address</string>
+    <string name="error_portal_client_invalid_ip">Every portal client needs a valid IPv4 CIDR</string>
     <string name="error_portal_client_duplicate_name">Portal client names must be unique</string>
     <string name="error_portal_client_duplicate_ip">Portal client IPs must be unique</string>
     <string name="error_acl_chain_name_required">Every ACL chain needs a name</string>
@@ -403,6 +430,7 @@
     <string name="choice_encryption_chacha20">ChaCha20</string>
     <string name="choice_compression_none">None</string>
     <string name="choice_compression_zstd">Zstd</string>
+    <string name="choice_compression_lzo">LZO</string>
     <string name="list_add_peer">Add peer</string>
     <string name="list_edit_peer">Edit peer</string>
     <string name="list_add_network">Add network</string>

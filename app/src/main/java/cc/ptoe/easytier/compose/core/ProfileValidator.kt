@@ -38,11 +38,19 @@ class ProfileValidator(private val nativeParser: NativeConfigParser = EasyTierNa
         }
         if (effective.networkName.isBlank()) put("networkName", ValidationMessage.Resource(R.string.error_network_name_required))
         if (effective.tldDnsZone.isBlank()) put("tldDnsZone", ValidationMessage.Resource(R.string.error_tld_dns_zone_required))
-        if (!effective.dhcp && !effective.virtualIpv4.isValidIpv4Cidr()) {
+        if (!effective.usesDhcpIpv4 && !effective.virtualIpv4.isValidIpv4Cidr()) {
             put("virtualIpv4", ValidationMessage.Resource(R.string.error_ipv4_cidr_required_dhcp_off))
         }
-        effective.virtualIpv6?.takeIf { it.isNotBlank() }?.let {
-            if (!it.isValidIpv6Cidr()) put("virtualIpv6", ValidationMessage.Resource(R.string.error_invalid_ipv6_cidr))
+        effective.dhcpIpv4Cidr?.takeIf { it.isNotBlank() }?.let {
+            if (!it.isValidDhcpIpv4Cidr()) put("dhcpIpv4Cidr", ValidationMessage.Resource(R.string.error_invalid_dhcp_ipv4_cidr))
+        }
+        if (!effective.usesDhcpIpv6) {
+            effective.virtualIpv6?.takeIf { it.isNotBlank() }?.let {
+                if (!it.isValidIpv6Cidr()) put("virtualIpv6", ValidationMessage.Resource(R.string.error_invalid_ipv6_cidr))
+            }
+        }
+        effective.dhcpIpv6Cidr?.takeIf { it.isNotBlank() }?.let {
+            if (!it.isValidDhcpIpv6Cidr()) put("dhcpIpv6Cidr", ValidationMessage.Resource(R.string.error_invalid_dhcp_ipv6_cidr))
         }
         effective.ipv6PublicAddrPrefix?.takeIf { it.isNotBlank() }?.let {
             if (!it.isValidIpv6Cidr()) put("ipv6PublicAddrPrefix", ValidationMessage.Resource(R.string.error_invalid_ipv6_cidr))
@@ -78,7 +86,7 @@ class ProfileValidator(private val nativeParser: NativeConfigParser = EasyTierNa
                 }
                 val ip = client.virtualIp.trim()
                 when {
-                    !ip.isValidIpv4Host() -> put(
+                    !ip.isValidIpv4Cidr() -> put(
                         "vpnPortal",
                         ValidationMessage.Resource(R.string.error_portal_client_invalid_ip)
                     )
@@ -228,18 +236,6 @@ private fun String?.isValidIpv4Cidr(): Boolean {
     }.getOrDefault(false)
 }
 
-/**
- * A bare IPv4 host address (no CIDR prefix). Used for VPN portal client
- * virtual IPs, which the core parses as `std::net::Ipv4Addr`.
- */
-private fun String?.isValidIpv4Host(): Boolean {
-    val value = this?.trim().orEmpty()
-    if (value.isEmpty() || value.contains('/')) return false
-    return runCatching {
-        val address = InetAddress.getByName(value)
-        address.address.size == 4 && address.hostAddress == value
-    }.getOrDefault(false)
-}
 
 private fun String?.isValidIpv6Cidr(): Boolean {
     val value = this?.trim().orEmpty()
@@ -250,6 +246,24 @@ private fun String?.isValidIpv6Cidr(): Boolean {
         val address = InetAddress.getByName(parts[0])
         address.address.size == 16
     }.getOrDefault(false)
+}
+private fun String?.isValidDhcpIpv4Cidr(): Boolean {
+    val prefix = this?.substringAfterLast('/')?.toIntOrNull() ?: return false
+    return prefix <= 30 && isValidIpv4Cidr()
+}
+
+private fun String?.isValidDhcpIpv6Cidr(): Boolean {
+    if (!isValidIpv6Cidr()) return false
+    val parts = this?.split('/', limit = 2) ?: return false
+    val prefix = parts.getOrNull(1)?.toIntOrNull() ?: return false
+    val address = runCatching { InetAddress.getByName(parts[0]) }.getOrNull() ?: return false
+    val firstByte = address.address.firstOrNull()?.toInt()?.and(0xff) ?: return false
+    val minimumPrefix = when {
+        (firstByte and 0xfe) == 0xfc -> 7 // Unique local address (fc00::/7).
+        (firstByte and 0xe0) == 0x20 -> 3 // Global unicast (2000::/3).
+        else -> return false
+    }
+    return prefix in minimumPrefix..126
 }
 
 private fun String?.isValidIp(): Boolean {

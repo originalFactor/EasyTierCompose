@@ -1,12 +1,15 @@
 package cc.ptoe.easytier.compose.ui.components
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -38,6 +41,7 @@ import cc.ptoe.easytier.compose.data.ManagedCredential
 import cc.ptoe.easytier.compose.data.Peer
 import cc.ptoe.easytier.compose.data.PortForward
 import cc.ptoe.easytier.compose.data.ProxyNetwork
+import cc.ptoe.easytier.compose.data.DnsRecord
 import cc.ptoe.easytier.compose.data.VpnPortalClient
 
 @Composable
@@ -941,6 +945,144 @@ internal fun PortForwardEditorDialog(forwards: List<PortForward>, onDismiss: () 
                 onClick = { if (draft != forwards) onChange(draft); onDismiss() },
                 shape = MaterialTheme.shapes.medium,
             ) { Text(stringResource(R.string.action_done)) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
+    )
+}
+@Composable
+internal fun DnsRecordListField(records: List<DnsRecord>, error: String?, onChange: (List<DnsRecord>) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val label = stringResource(R.string.list_dns_records)
+    val fieldValue = when {
+        records.isEmpty() -> ""
+        records.size == 1 -> "${records.first().name} (${records.first().type})"
+        else -> pluralStringResource(R.plurals.dns_record_count, records.size, records.size)
+    }
+    Box(Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = fieldValue,
+            onValueChange = {},
+            readOnly = true,
+            label = { Text(label) },
+            supportingText = { if (error != null) Text(error) },
+            isError = error != null,
+            trailingIcon = {
+                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = stringResource(R.string.content_edit_field, label))
+            },
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Box(Modifier.matchParentSize().clickable { open = true })
+    }
+    if (open) DnsRecordEditorDialog(records, { open = false }, onChange)
+}
+
+@Composable
+internal fun DnsRecordEditorDialog(records: List<DnsRecord>, onDismiss: () -> Unit, onChange: (List<DnsRecord>) -> Unit) {
+    var draft by remember(records) { mutableStateOf(records) }
+    var editingIndex by remember { mutableStateOf<Int?>(null) }
+    var origin by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    var type by remember { mutableStateOf("A") }
+    var value by remember { mutableStateOf("") }
+    var zoneTtl by remember { mutableStateOf("") }
+    var ttl by remember { mutableStateOf("") }
+
+    fun resetEditor() {
+        editingIndex = null
+        origin = ""
+        name = ""
+        type = "A"
+        value = ""
+        zoneTtl = ""
+        ttl = ""
+    }
+
+    fun removeRecord(index: Int) {
+        draft = draft.filterIndexed { i, _ -> i != index }
+        val currentIndex = editingIndex ?: return
+        when {
+            currentIndex == index -> resetEditor()
+            currentIndex > index -> editingIndex = currentIndex - 1
+        }
+    }
+
+    val validTtls = listOf(zoneTtl, ttl).all { it.isBlank() || (it.toIntOrNull() ?: -1) >= 0 }
+    fun commitRecord() {
+        val trimmedOrigin = origin.trim()
+        val trimmedName = name.trim()
+        val trimmedType = type.trim().uppercase()
+        val trimmedValue = value.trim()
+        if (trimmedOrigin.isEmpty() || trimmedName.isEmpty() || trimmedType.isEmpty() || trimmedValue.isEmpty() || !validTtls) return
+        val record = DnsRecord(
+            origin = trimmedOrigin,
+            name = trimmedName,
+            type = trimmedType,
+            value = trimmedValue,
+            zoneTtl = zoneTtl.trim().takeIf { it.isNotEmpty() }?.toIntOrNull(),
+            ttl = ttl.trim().takeIf { it.isNotEmpty() }?.toIntOrNull(),
+        )
+        draft = when (val index = editingIndex) {
+            null -> draft + record
+            else -> draft.mapIndexed { i, existing -> if (i == index) record else existing }
+        }
+        resetEditor()
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.list_dns_records)) },
+        text = {
+            Column(
+                Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(stringResource(if (editingIndex != null) R.string.list_edit_dns_record else R.string.list_add_dns_record), style = MaterialTheme.typography.labelLarge)
+                OutlinedTextField(origin, { origin = it }, label = { Text(stringResource(R.string.list_dns_record_origin)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(name, { name = it }, label = { Text(stringResource(R.string.list_dns_record_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(type, { type = it }, label = { Text(stringResource(R.string.list_dns_record_type)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value, { value = it }, label = { Text(stringResource(R.string.list_dns_record_value)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(zoneTtl, { zoneTtl = it }, label = { Text(stringResource(R.string.list_dns_record_zone_ttl)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(ttl, { ttl = it }, label = { Text(stringResource(R.string.list_dns_record_ttl)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    if (editingIndex != null) TextButton(onClick = { resetEditor() }) { Text(stringResource(R.string.action_cancel)) }
+                    Button(onClick = { commitRecord() }, enabled = origin.isNotBlank() && name.isNotBlank() && type.isNotBlank() && value.isNotBlank() && validTtls) {
+                        Icon(if (editingIndex == null) Icons.Default.Add else Icons.Default.Check, null, Modifier.size(18.dp))
+                        Spacer(Modifier.size(8.dp))
+                        Text(stringResource(if (editingIndex == null) R.string.action_add else R.string.action_update))
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                if (draft.isEmpty()) {
+                    Text(stringResource(R.string.list_no_dns_records), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        draft.forEachIndexed { index, record ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("${record.name} ${record.type}: ${record.value}", style = MaterialTheme.typography.bodyMedium)
+                                    Text(record.origin, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                IconButton(onClick = {
+                                    editingIndex = index
+                                    origin = record.origin
+                                    name = record.name
+                                    type = record.type
+                                    value = record.value
+                                    zoneTtl = record.zoneTtl?.toString().orEmpty()
+                                    ttl = record.ttl?.toString().orEmpty()
+                                }) { Icon(Icons.Default.Edit, contentDescription = stringResource(R.string.content_edit_field, record.name)) }
+                                IconButton(onClick = { removeRecord(index) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.content_delete_dns_record))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { if (draft != records) onChange(draft); onDismiss() }) { Text(stringResource(R.string.action_done)) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
     )
