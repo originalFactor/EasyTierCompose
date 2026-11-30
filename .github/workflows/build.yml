@@ -71,7 +71,7 @@ jobs:
 
       - name: Rename APKs
         # ABI split APKs are produced per-abi (app-<abi>-release.apk),
-        # e.g. app-arm64-v8a-release.apk / app-armeabi-v7a-release.apk.
+        # e.g. app-arm64-v8a-release.apk / app-x86_64-release.apk.
         run: |
           cd app/build/outputs/apk/release
           for apk in *.apk; do

@@ -23,8 +23,8 @@
 
 .PARAMETER Abis
     Optional list of Android ABIs to build. Defaults to the directories present in
-    app/src/main/jniLibs. Valid values: arm64-v8a, armeabi-v7a, x86_64.
-    (x86/i686 is deprecated and not supported by this script.)
+    app/src/main/jniLibs. Valid values: arm64-v8a, x86_64.
+    (armeabi-v7a / x86/i686 are not built by this script.)
 
 .EXAMPLE
     .\update-easytier-jni.ps1
@@ -54,9 +54,8 @@ $CargoTarget = Join-Path $CoreRoot 'target'
 # cargo-ndk ABI name -> rustup target triple (cargo-ndk writes artifacts to target/<triple>/release/)
 # NOTE: x86/i686 is deprecated and intentionally NOT included here.
 $AbiMap = @{
-    'arm64-v8a'   = 'aarch64-linux-android'
-    'armeabi-v7a' = 'armv7-linux-androideabi'
-    'x86_64'      = 'x86_64-linux-android'
+    'arm64-v8a' = 'aarch64-linux-android'
+    'x86_64'    = 'x86_64-linux-android'
 }
 
 Write-Host '================================================================' -ForegroundColor Cyan
@@ -165,17 +164,37 @@ if ($Abis.Count -eq 0) {
 }
 Write-Done ('ABIs: ' + ($Abis -join ', '))
 
-# rustup android targets: read-only check. NOT added automatically (adding
-# them modifies the global rustup toolchain); abort with instructions instead.
-$installedTargets = @(& rustup target list --installed)
-$missingTargets = @($Abis | ForEach-Object { $AbiMap[$_] } | Where-Object { $installedTargets -notcontains $_ })
-if ($missingTargets.Count -gt 0) {
-    Write-Fail ('Missing rustup targets: ' + ($missingTargets -join ', '))
-    Write-Warn 'Install them yourself, e.g.:'
-    foreach ($t in $missingTargets) { Write-Warn "  rustup target add $t" }
-    exit 1
+# Resolve rustup in the same directories as cargo ndk so local toolchain
+# files, directory overrides and RUSTUP_TOOLCHAIN apply to both checks and builds.
+# Read-only: report missing targets with toolchain-specific install instructions.
+foreach ($workingDir in @($FfiDir, $JniDir)) {
+    Push-Location $workingDir
+    try {
+        $activeToolchain = & rustup show active-toolchain
+        if ($LASTEXITCODE -ne 0 -or -not $activeToolchain) {
+            Write-Fail "Could not determine the Rust toolchain for $workingDir"
+            exit 1
+        }
+        $toolchain = ($activeToolchain -split '\s+')[0]
+        Write-Done "Rust toolchain for ${workingDir}: $toolchain"
+
+        $installedTargets = @(& rustup target list --installed --toolchain $toolchain)
+        if ($LASTEXITCODE -ne 0) {
+            Write-Fail "Could not list installed targets for $toolchain"
+            exit 1
+        }
+        $missingTargets = @($Abis | ForEach-Object { $AbiMap[$_] } | Where-Object { $installedTargets -notcontains $_ })
+        if ($missingTargets.Count -gt 0) {
+            Write-Fail ('Missing rustup targets for {0}: {1}' -f $toolchain, ($missingTargets -join ', '))
+            Write-Warn 'Install them yourself, e.g.:'
+            foreach ($t in $missingTargets) { Write-Warn "  rustup target add --toolchain $toolchain $t" }
+            exit 1
+        }
+        Write-Done "rustup android targets installed ($toolchain)"
+    } finally {
+        Pop-Location
+    }
 }
-Write-Done 'rustup android targets installed'
 
 # --- 4. Process-scoped environment injection ---------------------------------
 # All variables below are set with 'Process' scope: they only exist for the
@@ -185,6 +204,9 @@ Write-Done 'rustup android targets installed'
 [Environment]::SetEnvironmentVariable('CLANG_PATH', $ndkClang, 'Process')
 [Environment]::SetEnvironmentVariable('LIBCLANG_PATH', $ndkBin, 'Process')
 [Environment]::SetEnvironmentVariable('PROTOC', $protocBin, 'Process')
+# LIBCLANG_PATH locates libclang.dll, but Windows resolves its dependencies
+# (e.g. libwinpthread-1.dll) through PATH, not the loaded DLL's directory.
+[Environment]::SetEnvironmentVariable('PATH', "$ndkBin;$env:PATH", 'Process')
 
 # cargo-ndk points CC/CXX/AR at NDK binaries WITHOUT the .exe suffix on
 # Windows, which can make cc-rs fail to spawn the tool. Override with explicit
@@ -209,14 +231,12 @@ foreach ($abi in $Abis) {
 # Forward-slash paths only: bindgen parses these args with shlex, which
 # treats backslashes as escapes. Set both dashed and underscored forms.
 $BindgenVersionedTarget = @{
-    'aarch64-linux-android'   = 'aarch64-linux-android21'
-    'armv7-linux-androideabi' = 'armv7a-linux-androideabi21'
-    'x86_64-linux-android'    = 'x86_64-linux-android21'
+    'aarch64-linux-android' = 'aarch64-linux-android21'
+    'x86_64-linux-android'  = 'x86_64-linux-android21'
 }
 $SysrootArchDir = @{
-    'aarch64-linux-android'   = 'aarch64-linux-android'
-    'armv7-linux-androideabi' = 'arm-linux-androideabi'
-    'x86_64-linux-android'    = 'x86_64-linux-android'
+    'aarch64-linux-android' = 'aarch64-linux-android'
+    'x86_64-linux-android'  = 'x86_64-linux-android'
 }
 $ndkFsInc       = $ndkBuiltinInc.Replace('\', '/')
 $ndkSysrootFs   = $ndkSysrootInc.Replace('\', '/')
