@@ -34,6 +34,7 @@
     <string name="content_edit_network">编辑网络</string>
     <string name="content_delete_network">删除网络</string>
     <string name="content_edit_forward">编辑转发</string>
+    <string name="content_delete_dns_record">删除 DNS 记录</string>
     <string name="content_delete_forward">删除转发</string>
     <string name="content_edit_chain">编辑链</string>
     <string name="content_delete_chain">删除链</string>
@@ -95,10 +96,21 @@
     <string name="profiles_selected">已选择</string>
     <string name="profiles_network_summary">%1$s &#8226; %2$s</string>
     <string name="profiles_add">添加配置文件</string>
+    <string name="profiles_add_manual">手动添加</string>
+    <string name="profiles_add_import_file">导入 TOML 文件</string>
+    <string name="profiles_add_config_server">配置服务器</string>
+    <string name="profiles_import_error_title">导入失败</string>
+    <string name="profiles_import_read_failed">读取配置失败</string>
+    <string name="profiles_import_too_large">配置过大</string>
+    <string name="profiles_import_invalid_toml">TOML 语法无效</string>
+    <string name="profiles_import_missing_network_identity">缺少 [network_identity] 部分</string>
+    <string name="profiles_import_missing_network_name">[network_identity] 中缺少 network_name</string>
+    <string name="profiles_import_parse_failed">解析 TOML 配置失败</string>
     <string name="profiles_delete_title">删除“%1$s”？</string>
     <string name="profiles_disconnect_before_delete">删除前请先断开连接</string>
     <string name="profiles_removed_from_device">此配置文件将从本设备中移除。</string>
     <string name="profiles_card_description">配置文件 %1$s</string>
+    <string name="content_export_profile">将配置文件导出为 TOML</string>
 
     <string name="settings_global">全局设置</string>
     <string name="settings_global_subtitle">覆盖各配置文件的选项。此处的每一项都可选——开启“覆盖”即可对所有配置文件替换该配置项的值。</string>
@@ -146,6 +158,9 @@
     <string name="editor_network_name">网络名称</string>
     <string name="editor_network_secret">网络密钥</string>
     <string name="editor_use_dhcp">使用 DHCP</string>
+    <string name="editor_dhcp_ipv4_cidr">DHCP IPv4 CIDR</string>
+    <string name="editor_use_dhcp_ipv6">使用 DHCPv6</string>
+    <string name="editor_dhcp_ipv6_cidr">DHCPv6 CIDR</string>
     <string name="editor_static_ipv4_cidr">静态 IPv4 CIDR</string>
     <string name="editor_static_ipv6_cidr">静态 IPv6 CIDR</string>
     <string name="editor_network_peers">网络和节点</string>
@@ -153,7 +168,10 @@
     <string name="editor_mapped_listeners">映射监听器</string>
     <string name="editor_routing">路由</string>
     <string name="editor_magic_dns">Magic DNS</string>
-    <string name="editor_tld_dns_zone">TLD DNS 区域</string>
+    <string name="editor_dns_settings">自定义 DNS 记录</string>
+    <string name="editor_dns_domain">DNS 域名</string>
+    <string name="editor_dns_records">DNS 记录</string>
+    <string name="editor_tld_dns_zone">旧版 TLD DNS 区域（已弃用）</string>
     <string name="editor_manual_routes">手动路由</string>
     <string name="editor_enable_exit_node">启用出口节点</string>
     <string name="editor_exit_nodes">出口节点</string>
@@ -197,6 +215,10 @@
     <string name="editor_proxy_forward_system">通过系统转发代理</string>
     <string name="editor_disable_relay_data">禁用中继数据</string>
     <string name="editor_enable_udp_broadcast_relay">启用 UDP 广播中继</string>
+    <string name="editor_prefer_peer_relay">优先使用节点中继</string>
+    <string name="editor_enable_udp_fec">启用 UDP FEC</string>
+    <string name="editor_enable_udp_fec_kcp">为 KCP 启用 UDP FEC</string>
+    <string name="editor_enable_udp_fec_quic">为 QUIC 启用 UDP FEC</string>
     <string name="editor_flags_p2p">标志 &#8212; P2P</string>
     <string name="editor_disable_p2p">禁用 P2P</string>
     <string name="editor_p2p_only">仅 P2P</string>
@@ -256,6 +278,19 @@
     <string name="list_portal_client_groups">组（以逗号分隔）</string>
     <string name="list_no_portal_clients">暂无门户客户端。</string>
     <string name="list_portal_client_summary">%1$s → %2$s</string>
+    <string name="list_dns_records">DNS 记录</string>
+    <string name="list_add_dns_record">添加 DNS 记录</string>
+    <string name="list_edit_dns_record">编辑 DNS 记录</string>
+    <string name="list_dns_record_origin">区域起始域名</string>
+    <string name="list_dns_record_name">记录名称</string>
+    <string name="list_dns_record_type">记录类型</string>
+    <string name="list_dns_record_value">记录值</string>
+    <string name="list_dns_record_zone_ttl">区域 TTL（秒，可选）</string>
+    <string name="list_dns_record_ttl">记录 TTL（秒，可选）</string>
+    <string name="list_no_dns_records">暂无 DNS 记录。</string>
+    <plurals name="dns_record_count">
+        <item quantity="other">%1$d 条 DNS 记录</item>
+    </plurals>
     <plurals name="portal_client_count">
         <item quantity="other">%1$d 个客户端</item>
     </plurals>
@@ -343,6 +378,8 @@
     <string name="error_network_name_required">必须填写网络名称</string>
     <string name="error_tld_dns_zone_required">必须填写 TLD DNS 区域</string>
     <string name="error_ipv4_cidr_required_dhcp_off">关闭 DHCP 时必须填写有效的 IPv4 CIDR</string>
+    <string name="error_invalid_dhcp_ipv4_cidr">请输入前缀长度为 /0 到 /30 的 IPv4 CIDR</string>
+    <string name="error_invalid_dhcp_ipv6_cidr">请输入 ULA（fc00::/7）或全局单播（2000::/3）CIDR，前缀长度不得超过 /126</string>
     <string name="error_invalid_ipv6_cidr">IPv6 CIDR 无效</string>
     <string name="error_invalid_wireguard_listen">WireGuard 监听地址无效</string>
     <string name="error_portal_client_name_required">每个门户客户端都需要名称</string>
@@ -380,6 +417,7 @@
     <string name="choice_encryption_aes_256_gcm">AES-256-GCM</string>
     <string name="choice_encryption_chacha20">ChaCha20</string>
     <string name="choice_compression_none">无</string>
+    <string name="choice_compression_lzo">LZO</string>
     <string name="choice_compression_zstd">Zstd</string>
     <string name="list_add_peer">添加节点</string>
     <string name="list_edit_peer">编辑节点</string>
@@ -408,18 +446,25 @@
     <string name="error_root_helper_disconnected">Root 辅助服务已断开</string>
     <string name="error_root_helper_start_timed_out">Root 辅助服务启动超时</string>
     <string name="error_vpn_permission_denied">VPN 权限被拒绝</string>
+    <string name="error_core_stopped">EasyTier 核心意外退出</string>
     <string name="error_vpn_establish_failed">建立 EasyTier VPN 失败</string>
     <string name="vpn_device_name">Android VPN</string>
     <string name="vpn_session_name">EasyTier</string>
     <string name="vpn_notification_title">EasyTier VPN 已启用</string>
     <string name="vpn_notification_text">EasyTier 正通过 Android VPN 转发流量</string>
     <string name="vpn_notification_channel">EasyTier VPN</string>
-        <string name="config_server_title">配置服务器</string>
-    <string name="config_server_enable">使用配置服务器</string>
+    <string name="fgs_special_use_subtype">EasyTier 虚拟网络传输</string>
+    <string name="config_server_title">配置服务器</string>
     <string name="config_server_url">服务器地址（包含令牌）</string>
     <string name="config_server_secure_mode">安全管理模式</string>
     <string name="config_server_hint">填写完整的 --config-server 地址，例如 udp://server:22020/token。在 Web 控制台为此设备分配一个网络。网络设置由服务器下发，支持 Root TUN 和 VPN Service。Root TUN 与其他 VPN 共存时，请在服务器设置 socket_mark = 131072 和 bind_device = false。</string>
     <string name="error_config_server_url">请输入支持的服务器地址，包含主机和令牌路径。</string>
+    <string name="error_config_server_start_failed">无法启动配置服务器客户端</string>
+    <string name="error_config_server_stop_failed">无法停止配置服务器客户端</string>
+    <string name="error_config_server_status_unavailable">无法读取托管网络状态</string>
+    <string name="error_config_server_status_invalid">托管网络状态无效</string>
+    <string name="error_config_server_config_invalid">托管网络配置无效</string>
+    <string name="error_config_server_mtu">托管 MTU 必须在 576 到 9000 之间</string>
     <string name="error_config_server_multiple">请在 Web 控制台仅为此 Android 客户端分配一个网络。</string>
     <string name="config_server_connected">配置服务器已连接。</string>
     <string name="config_server_waiting">服务器已连接，等待下发网络或分配虚拟 IP。</string>

@@ -7,6 +7,7 @@ import cc.ptoe.easytier.compose.R
 import cc.ptoe.easytier.compose.core.EasyTierRuntimeCoordinator
 import cc.ptoe.easytier.compose.core.ProfileValidator
 import cc.ptoe.easytier.compose.core.ValidationMessage
+import cc.ptoe.easytier.compose.data.ConfigServerSettings
 import cc.ptoe.easytier.compose.data.EasyTierProfile
 import cc.ptoe.easytier.compose.data.GlobalSettings
 import cc.ptoe.easytier.compose.data.GlobalSettingsRepository
@@ -101,6 +102,10 @@ class EasyTierViewModel(
 
     fun selectProfile(id: String?) = viewModelScope.launch { selectedId.value = id; repository.select(id) }
     fun beginCreate() { draft.value = repository.newProfile(); errors.value = emptyMap() }
+    fun beginCreateConfigServer() {
+        draft.value = repository.newProfile().copy(configServer = ConfigServerSettings())
+        errors.value = emptyMap()
+    }
     fun beginEdit(profile: EasyTierProfile) { draft.value = profile; errors.value = emptyMap() }
     fun discardDraft() { draft.value = null; errors.value = emptyMap() }
     fun updateDraft(transform: (EasyTierProfile) -> EasyTierProfile) { draft.value = draft.value?.let(transform) }

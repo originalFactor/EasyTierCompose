@@ -14,17 +14,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -32,7 +29,6 @@ import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -40,7 +36,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,8 +53,6 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -75,14 +68,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
-import java.net.HttpURLConnection
-import java.net.URI
 import java.nio.charset.Charset
 
 @Composable
 internal fun ProfilesScreen(
     state: EasyTierUiState,
     add: () -> Unit,
+    addConfigServer: () -> Unit,
     importProfile: (EasyTierProfile) -> Unit,
     edit: (EasyTierProfile) -> Unit,
     select: (EasyTierProfile) -> Unit,
@@ -92,10 +84,6 @@ internal fun ProfilesScreen(
     val scope = rememberCoroutineScope()
     var pendingDelete by remember { mutableStateOf<EasyTierProfile?>(null) }
     var fabExpanded by remember { mutableStateOf(false) }
-    var showLinkDialog by remember { mutableStateOf(false) }
-    var linkUrl by remember { mutableStateOf("") }
-    var linkLoading by remember { mutableStateOf(false) }
-    var linkError by remember { mutableStateOf<String?>(null) }
     var importError by remember { mutableStateOf<String?>(null) }
     var pendingExport by remember { mutableStateOf<Pair<EasyTierProfile, String>?>(null) }
 
@@ -104,19 +92,16 @@ internal fun ProfilesScreen(
         when (result) {
             is TomlImportResult.Success -> {
                 fabExpanded = false
-                showLinkDialog = false
                 importProfile(result.profile)
             }
 
-            is TomlImportResult.Failure -> importError = result.message
+            is TomlImportResult.Failure -> importError = result.messageRes?.let { context.getString(it) } ?: result.message
         }
     }
 
     /**
-     * Dismisses the speed-dial menu first and only then runs [action], so the
-     * collapse animation is visible before the editor (or document picker /
-     * link dialog) appears — otherwise the overlay would cover the menu the
-     * instant it is tapped.
+     * Dismisses the speed-dial menu before opening the editor or file picker,
+     * so the collapse animation remains visible.
      */
     fun selectAddAction(action: () -> Unit) {
         fabExpanded = false
@@ -150,44 +135,6 @@ internal fun ProfilesScreen(
             withContext(Dispatchers.IO) {
                 runCatching { context.contentResolver.openOutputStream(uri)?.use { it.write(export.second.toByteArray()) } }
             }
-        }
-    }
-
-    fun fetchFromLink() {
-        val input = linkUrl.trim()
-        val uri = runCatching { URI.create(input) }.getOrNull()
-        if (uri == null || (uri.scheme != "http" && uri.scheme != "https") || uri.host.isNullOrEmpty()) {
-            linkError = context.getString(R.string.profiles_import_invalid_url)
-            return
-        }
-        linkLoading = true
-        linkError = null
-        scope.launch {
-            val fetched: Result<ReadResult> = withContext(Dispatchers.IO) {
-                runCatching {
-                    val connection = (uri.toURL().openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 10_000
-                        readTimeout = 10_000
-                    }
-                    try {
-                        if (connection.responseCode !in 200..299) error("HTTP ${connection.responseCode}")
-                        readLimited(connection.inputStream)
-                    } finally {
-                        connection.disconnect()
-                    }
-                }
-            }
-            fetched.fold(
-                onSuccess = { read ->
-                    if (read.tooLarge) {
-                        linkError = context.getString(R.string.profiles_import_too_large)
-                    } else {
-                        handleImportText(read.text)
-                    }
-                },
-                onFailure = { linkError = it.message ?: context.getString(R.string.profiles_import_read_failed) },
-            )
-            linkLoading = false
         }
     }
 
@@ -278,8 +225,8 @@ internal fun ProfilesScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     // Farthest action first; the column stacks upward from the FAB.
-                    FabMenuAction(stringResource(R.string.profiles_add_import_link), Icons.Default.Language) {
-                        selectAddAction { showLinkDialog = true }
+                    FabMenuAction(stringResource(R.string.profiles_add_config_server), Icons.Default.Router) {
+                        selectAddAction { addConfigServer() }
                     }
                     FabMenuAction(stringResource(R.string.profiles_add_import_file), Icons.Default.FolderOpen) {
                         selectAddAction { openDocument.launch(arrayOf("*/*")) }
@@ -334,20 +281,6 @@ internal fun ProfilesScreen(
         )
     }
 
-    if (showLinkDialog) {
-        LinkImportDialog(
-            url = linkUrl,
-            onUrlChange = {
-                linkUrl = it
-                linkError = null
-            },
-            loading = linkLoading,
-            error = linkError,
-            onImport = { if (!linkLoading && linkUrl.isNotBlank()) fetchFromLink() },
-            onDismiss = { if (!linkLoading) { showLinkDialog = false; linkError = null } },
-        )
-    }
-
     importError?.let { message ->
         AlertDialog(
             onDismissRequest = { importError = null },
@@ -368,59 +301,6 @@ private fun FabMenuAction(label: String, icon: ImageVector, onSelect: () -> Unit
         contentColor = MaterialTheme.colorScheme.onSurface,
         icon = { Icon(icon, contentDescription = null) },
         text = { Text(label) },
-    )
-}
-
-@Composable
-private fun LinkImportDialog(
-    url: String,
-    onUrlChange: (String) -> Unit,
-    loading: Boolean,
-    error: String?,
-    onImport: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.profiles_add_import_link)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = url,
-                    onValueChange = onUrlChange,
-                    label = { Text(stringResource(R.string.profiles_import_url_label)) },
-                    placeholder = { Text(stringResource(R.string.profiles_import_url_hint)) },
-                    singleLine = true,
-                    enabled = !loading,
-                    isError = error != null,
-                    supportingText = error?.let { { Text(it) } },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { onImport() }),
-                )
-                if (loading) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Text(
-                            stringResource(R.string.profiles_import_loading),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onImport, enabled = !loading && url.isNotBlank()) {
-                Text(stringResource(R.string.profiles_import_fetch))
-            }
-        },
-        dismissButton = {
-            OutlinedButton(onClick = onDismiss, enabled = !loading) {
-                Text(stringResource(R.string.action_cancel))
-            }
-        },
     )
 }
 

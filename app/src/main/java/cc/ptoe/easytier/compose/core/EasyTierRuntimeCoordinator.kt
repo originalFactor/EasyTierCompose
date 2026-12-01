@@ -269,8 +269,11 @@ class EasyTierRuntimeCoordinator private constructor(
                         continue
                     }
                     runCatching { session.stop() }
-                    val message = if (error is MultipleManagedNetworksException) context.getString(R.string.error_config_server_multiple)
-                        else error.message ?: context.getString(R.string.error_easytier_start_failed)
+                    val message = when (error) {
+                        is MultipleManagedNetworksException -> context.getString(R.string.error_config_server_multiple)
+                        is LocalizedCoreException -> context.getString(error.messageRes)
+                        else -> error.message ?: context.getString(R.string.error_easytier_start_failed)
+                    }
                     failure(owner, message)
                     return@launch
                 }
@@ -281,7 +284,10 @@ class EasyTierRuntimeCoordinator private constructor(
     } catch (error: Throwable) {
         runCatching { managedSession?.stop() }
         managedSession = null
-        failure(owner, error.message ?: context.getString(R.string.error_easytier_start_failed))
+        failure(owner, when (error) {
+            is LocalizedCoreException -> context.getString(error.messageRes)
+            else -> error.message ?: context.getString(R.string.error_easytier_start_failed)
+        })
     }
 
     private suspend fun startVpn(profile: EasyTierProfile, toml: String, globalSettings: GlobalSettings): RuntimeStatus = try {

@@ -59,7 +59,7 @@ internal fun ProfileEditorScreen(
 ) {
     val context = LocalContext.current
     fun error(key: String): String? = errors[key]?.resolve(context)
-    var revealSecret by remember { mutableStateOf(false) }
+    var revealSecret by remember(profile.id) { mutableStateOf(false) }
 
     LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (running) {
@@ -78,26 +78,33 @@ internal fun ProfileEditorScreen(
             }
         }
 
-        item {
-            SectionCard(title = stringResource(R.string.config_server_title), icon = Icons.Default.Router) {
-                SwitchRow(stringResource(R.string.config_server_enable), profile.configServer != null) { enabled ->
-                    update { it.copy(configServer = if (enabled) cc.ptoe.easytier.compose.data.ConfigServerSettings() else null) }
-                }
-                profile.configServer?.let { server ->
-                    FormField(stringResource(R.string.config_server_url), server.url, error("configServer") ?: error("form"),
-                        transformation = PasswordVisualTransformation()) { value ->
-                        update { it.copy(configServer = server.copy(url = value.trim())) }
-                    }
+        profile.configServer?.let { server ->
+            item {
+                SectionCard(title = stringResource(R.string.config_server_title), icon = Icons.Default.Router) {
+                    FormField(stringResource(R.string.editor_profile_name), profile.name, error("name")) { value -> update { it.copy(name = value) } }
+                    FormField(stringResource(R.string.editor_hostname), profile.hostname.orEmpty(), null) { value -> update { it.copy(hostname = value.ifBlank { null }) } }
+                    FormField(
+                        label = stringResource(R.string.config_server_url),
+                        value = server.url,
+                        error = error("configServer") ?: error("form"),
+                        transformation = if (revealSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { revealSecret = !revealSecret }) {
+                                Icon(
+                                    if (revealSecret) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = stringResource(if (revealSecret) R.string.content_hide_secret else R.string.content_reveal_secret),
+                                )
+                            }
+                        },
+                    ) { value -> update { it.copy(configServer = server.copy(url = value.trim())) } }
                     SwitchRow(stringResource(R.string.config_server_secure_mode), server.secureMode) { value ->
                         update { it.copy(configServer = server.copy(secureMode = value)) }
                     }
                     Text(stringResource(R.string.config_server_hint), style = MaterialTheme.typography.bodySmall)
-                    FormField(stringResource(R.string.editor_profile_name), profile.name, error("name")) { value -> update { it.copy(name = value) } }
-                    FormField(stringResource(R.string.editor_hostname), profile.hostname.orEmpty(), null) { value -> update { it.copy(hostname = value.ifBlank { null }) } }
                 }
             }
+            return@LazyColumn
         }
-        if (profile.configServer != null) return@LazyColumn
 
         item {
             SectionCard(title = stringResource(R.string.editor_general), icon = Icons.Default.Info) {

@@ -25,6 +25,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import cc.ptoe.easytier.compose.core.ConfigServerSession
 import cc.ptoe.easytier.compose.core.ManagedNetwork
+import cc.ptoe.easytier.compose.core.LocalizedCoreException
 import cc.ptoe.easytier.compose.core.MultipleManagedNetworksException
 import cc.ptoe.easytier.compose.data.EasyTierProfile
 import kotlinx.serialization.builtins.ListSerializer
@@ -137,9 +138,13 @@ class EasyTierRootService : RootService() {
                 Log.i(TAG, "startRoot: DHCP mode, polling for virtual IPv4")
                 pollJob = scope.launch { pollDhcp(profileId, spec) }
             }
-        }.onFailure {
-            Log.e(TAG, "startRoot failed", it)
-            failRoot(it.message ?: nativeError(R.string.error_root_easytier_start_failed))
+        }.onFailure { error ->
+            Log.e(TAG, "startRoot failed", error)
+            val message = when (error) {
+                is LocalizedCoreException -> getString(error.messageRes)
+                else -> error.message ?: nativeError(R.string.error_root_easytier_start_failed)
+            }
+            failRoot(message)
         }
     }
 
@@ -176,8 +181,11 @@ class EasyTierRootService : RootService() {
                                 configServerConnected = session.connected()))
                             return@withLock
                         }
-                        failRoot(if (error is MultipleManagedNetworksException) getString(R.string.error_config_server_multiple)
-                            else error.message ?: getString(R.string.error_root_easytier_error))
+                        failRoot(when (error) {
+                            is MultipleManagedNetworksException -> getString(R.string.error_config_server_multiple)
+                            is LocalizedCoreException -> getString(error.messageRes)
+                            else -> error.message ?: getString(R.string.error_root_easytier_error)
+                        })
                     }
                 }
                 delay(2_000)

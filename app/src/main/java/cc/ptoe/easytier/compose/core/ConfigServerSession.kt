@@ -1,5 +1,7 @@
 package cc.ptoe.easytier.compose.core
 
+import androidx.annotation.StringRes
+import cc.ptoe.easytier.compose.R
 import cc.ptoe.easytier.compose.data.ConfigServerSettings
 import cc.ptoe.easytier.compose.data.EasyTierProfile
 import cc.ptoe.easytier.compose.data.TunMode
@@ -13,16 +15,19 @@ import java.net.URI
 import java.util.concurrent.atomic.AtomicLong
 
 /** No native calls run on the native callback thread. */
+internal class LocalizedCoreException(@param:StringRes val messageRes: Int) : IllegalArgumentException()
 internal class ConfigServerSession(private val native: ConfigServerNative = JniConfigServerNative) {
     private val revision = AtomicLong()
 
     fun start(settings: ConfigServerSettings, hostname: String?, machineId: String) {
         check(native.start(settings, hostname, machineId) { revision.incrementAndGet() } == 0) {
-            "Could not start configuration server client"
+            throw LocalizedCoreException(R.string.error_config_server_start_failed)
         }
     }
 
-    fun stop() { check(native.stop() == 0) { "Could not stop configuration server client" } }
+    fun stop() {
+        check(native.stop() == 0) { throw LocalizedCoreException(R.string.error_config_server_stop_failed) }
+    }
     fun connected(): Boolean = native.connected()
     fun generation(): Long = revision.get()
 
@@ -31,12 +36,12 @@ internal class ConfigServerSession(private val native: ConfigServerNative = JniC
         // the previous instance's address with the replacement's configuration.
         val generation = revision.get()
         // Two entries suffice to detect unsupported multiple-network assignments.
-        val raw = native.collect() ?: error("Could not read managed network status")
+        val raw = native.collect() ?: throw LocalizedCoreException(R.string.error_config_server_status_unavailable)
         if (revision.get() != generation) return null
         val map = Json.parseToJsonElement(raw).jsonObject["map"]?.jsonObject ?: return null
         if (map.size > 1) throw MultipleManagedNetworksException()
         val name = map.keys.singleOrNull() ?: return null
-        val info = raw.networkInfo(name) ?: error("Invalid managed network status")
+        val info = raw.networkInfo(name) ?: throw LocalizedCoreException(R.string.error_config_server_status_invalid)
         info.error?.takeIf(String::isNotBlank)?.let { error(it) }
         if (info.running != true) return null
         val config = try {
@@ -67,9 +72,9 @@ internal data class ManagedNetwork(
 /** Reads only host interface settings. The native manager owns the original remote TOML. */
 internal fun managedNetwork(owner: EasyTierProfile, name: String, config: String, info: NetworkInfo, revision: Long): ManagedNetwork {
     val toml = Toml.parse(config)
-    require(!toml.hasErrors()) { "Invalid managed network configuration" }
+    if (toml.hasErrors()) throw LocalizedCoreException(R.string.error_config_server_config_invalid)
     val remoteMtu = toml.getLong("flags.mtu") ?: 1380L
-    require(remoteMtu in 576L..9000L) { "Managed MTU must be between 576 and 9000" }
+    if (remoteMtu !in 576L..9000L) throw LocalizedCoreException(R.string.error_config_server_mtu)
     val mtu = remoteMtu.toInt()
     val routes = toml.getArray("routes")?.toList()?.map { it as String }.orEmpty()
     val profile = owner.copy(

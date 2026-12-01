@@ -5,8 +5,8 @@ The client uses `startConfigServerClient`, rather than downloading a TOML file.
 
 ## Connect
 
-1. Create or edit a profile in **Profiles**.
-2. Enable **Use configuration server**.
+1. Open **Profiles** and expand the **+** FAB menu.
+2. Select **Configuration server** to create a separate server profile and enter its name.
 3. Enter the full `--config-server` URL, such as `udp://server.example:22020/token`.
 4. Save the profile and select **Root TUN**, **VPN Service**, or **No TUN** in Settings.
 5. Connect, then assign one network to the device in the EasyTier Web console.
@@ -17,6 +17,8 @@ The UUID stays the same across connections, profile changes, and app updates.
 Clearing app data or reinstalling creates a new UUID.
 The URL includes the server token, so the editor masks it.
 The secure management switch maps to the native client's `secureMode` option.
+Server profiles are saved separately from local profiles in the profile list; editing one never switches its type.
+The FAB also offers **Manual** and **Import TOML file** for local profiles. HTTP(S) link import is no longer available.
 
 ## Network settings
 

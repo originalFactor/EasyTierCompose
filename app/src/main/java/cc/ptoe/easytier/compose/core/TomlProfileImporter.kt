@@ -1,5 +1,7 @@
 package cc.ptoe.easytier.compose.core
 
+import androidx.annotation.StringRes
+import cc.ptoe.easytier.compose.R
 import cc.ptoe.easytier.compose.data.Acl
 import cc.ptoe.easytier.compose.data.AclAction
 import cc.ptoe.easytier.compose.data.AclChain
@@ -29,7 +31,7 @@ import java.util.UUID
 sealed interface TomlImportResult {
     data class Success(val profile: EasyTierProfile) : TomlImportResult
 
-    data class Failure(val message: String) : TomlImportResult
+    data class Failure(val message: String, @StringRes val messageRes: Int? = null) : TomlImportResult
 }
 
 /**
@@ -58,17 +60,26 @@ object TomlProfileImporter {
             // UTF-8 interleave a NUL per character. Both would trip the parser.
             val normalized = sanitize(toml)
             if (normalized.length > MAX_DOCUMENT_CHARS) {
-                return TomlImportResult.Failure("Configuration is too large")
+                return TomlImportResult.Failure("Configuration is too large", R.string.profiles_import_too_large)
             }
             val result = Toml.parse(normalized)
             result.errors().firstOrNull()?.let { error ->
-                return TomlImportResult.Failure(error.message ?: "Invalid TOML syntax")
+                return TomlImportResult.Failure(
+                    message = error.message ?: "Invalid TOML syntax",
+                    messageRes = if (error.message == null) R.string.profiles_import_invalid_toml else null,
+                )
             }
             val identity = result.getTable("network_identity")
-                ?: return TomlImportResult.Failure("Missing [network_identity] section")
+                ?: return TomlImportResult.Failure(
+                    message = "Missing [network_identity] section",
+                    messageRes = R.string.profiles_import_missing_network_identity,
+                )
             val networkName = identity.stringOr("network_name")?.trim().orEmpty()
             if (networkName.isEmpty()) {
-                return TomlImportResult.Failure("network_name is missing in [network_identity]")
+                return TomlImportResult.Failure(
+                    message = "network_name is missing in [network_identity]",
+                    messageRes = R.string.profiles_import_missing_network_name,
+                )
             }
 
             val flags = result.getTable("flags")
@@ -245,7 +256,10 @@ object TomlProfileImporter {
                 ),
             )
         } catch (error: RuntimeException) {
-            TomlImportResult.Failure(error.message ?: "Failed to parse TOML configuration")
+            TomlImportResult.Failure(
+                message = error.message ?: "Failed to parse TOML configuration",
+                messageRes = if (error.message == null) R.string.profiles_import_parse_failed else null,
+            )
         }
     }
 

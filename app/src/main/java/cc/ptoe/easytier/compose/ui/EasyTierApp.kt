@@ -329,6 +329,7 @@ fun EasyTierApp(
                             Destination.Profiles -> ProfilesScreen(
                                 state = state,
                                 add = { viewModel.beginCreate(); destination = Destination.Editor },
+                                addConfigServer = { viewModel.beginCreateConfigServer(); destination = Destination.Editor },
                                 importProfile = { imported -> viewModel.beginEdit(imported); destination = Destination.Editor },
                                 edit = { viewModel.beginEdit(it); destination = Destination.Editor },
                                 select = { viewModel.selectProfile(it.id) },
