@@ -5,9 +5,9 @@ import android.content.Intent
 /**
  * Requests the system VPN permission [Intent] returned by [android.net.VpnService.prepare].
  *
- * - Foreground: implemented by [cc.ptoe.easytier.compose.MainActivity] via
- *   `ActivityResultContracts.StartActivityForResult`, returning `true` when the
- *   user accepts the system VPN consent dialog.
+ * - Foreground: a retained [VpnPermissionViewModel] owns the request; the current
+ *   started [cc.ptoe.easytier.compose.MainActivity] supplies its registered
+ *   `ActivityResultContracts.StartActivityForResult` launcher and resolves consent.
  * - Background (e.g. boot): implemented as a no-op returning `false`, because
  *   Android's BAL (Background Activity Launch) enforcement blocks starting the
  *   permission Intent from a non-foreground context. The caller then surfaces

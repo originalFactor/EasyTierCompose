@@ -7,6 +7,8 @@ import cc.ptoe.easytier.compose.R
 import cc.ptoe.easytier.compose.core.EasyTierRuntimeCoordinator
 import cc.ptoe.easytier.compose.core.ProfileValidator
 import cc.ptoe.easytier.compose.core.ValidationMessage
+import cc.ptoe.easytier.compose.core.restoreConfiguredRoot
+import cc.ptoe.easytier.compose.core.restoreRuntimeSafely
 import cc.ptoe.easytier.compose.data.ConfigServerSettings
 import cc.ptoe.easytier.compose.data.EasyTierProfile
 import cc.ptoe.easytier.compose.data.GlobalSettings
@@ -15,6 +17,10 @@ import cc.ptoe.easytier.compose.data.ProfileRepository
 import cc.ptoe.easytier.compose.data.RuntimeState
 import cc.ptoe.easytier.compose.data.RuntimeStatus
 import cc.ptoe.easytier.compose.data.TunMode
+import cc.ptoe.easytier.compose.tile.TileAction
+import cc.ptoe.easytier.compose.tile.TilePolicy
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -43,6 +49,8 @@ class EasyTierViewModel(
     private val draft = MutableStateFlow<EasyTierProfile?>(null)
     private val errors = MutableStateFlow<Map<String, ValidationMessage>>(emptyMap())
     private val globalSettings = MutableStateFlow(GlobalSettings())
+    private val connectionCommand = Mutex()
+    private val restoration: Job
     private data class ProfileInputs(
         val profiles: List<EasyTierProfile>,
         val persistedSelection: String?,
@@ -86,17 +94,19 @@ class EasyTierViewModel(
         // process or BootCompletedReceiver. Two attach paths:
         //  1. attachRunningInstance: in-process EasyTier core (VPN_SERVICE / no_tun mode
         //     started by BootCompletedReceiver while the app process was still alive).
-        //  2. attachOrphanRoot: ROOT_TUN mode runs in a libsu daemon process that
-        //     survives app death; bind to it and resume polling.
-        // Wait for profiles + settings to load first so we can match the profileId and
-        // know whether no_tun was active. attachRunningInstance is attempted first: on
-        // success it sets activeProfile and attachOrphanRoot becomes a no-op, avoiding
-        // a needless bind to an empty root daemon in VPN_SERVICE / no_tun modes.
-        viewModelScope.launch {
-            val profiles = repository.profiles.first()
-            val settings = globalSettingsRepository.settings.first()
-            coordinator.attachRunningInstance(settings) { id -> profiles.firstOrNull { it.id == id } }
-            coordinator.attachOrphanRoot { id -> profiles.firstOrNull { it.id == id } }
+        //  2. attachOrphanRoot: reconnect to a ROOT_TUN daemon and query its runtime.
+        //     libsu may request root/start a helper; observation never starts a tunnel.
+        //     Skip root binding entirely when no Root configuration is saved.
+        // Wait for saved profiles/settings before reconciling the actual instance.
+        restoration = viewModelScope.launch {
+            restoreRuntimeSafely(onFailure = { Log.w("EasyTierViewModel", "Runtime restoration unavailable", it) }) {
+                val profiles = repository.profiles.first()
+                val settings = globalSettingsRepository.settings.first()
+                coordinator.attachRunningInstance(settings) { id -> profiles.firstOrNull { it.id == id } }
+                restoreConfiguredRoot(profiles) {
+                    coordinator.attachOrphanRoot { id -> profiles.firstOrNull { it.id == id } }
+                }
+            }
         }
     }
 
@@ -159,7 +169,33 @@ class EasyTierViewModel(
         globalSettingsRepository.update(settings)
     }
 
-    fun connect() = viewModelScope.launch { selectedProfile()?.let { coordinator.start(it, globalSettings.value) } }
+    fun connect() = viewModelScope.launch { performTileAction(TileAction.CONNECT) }
+
+    internal fun launchTileAction(command: TileAction, onMissingProfile: () -> Unit) = viewModelScope.launch {
+        if (!performTileAction(command)) onMissingProfile()
+    }
+
+    /** False means no saved profile; duplicate or obsolete commands are harmless. */
+    internal suspend fun performTileAction(command: TileAction): Boolean {
+        if (!connectionCommand.tryLock()) return true
+        try {
+            restoration.join()
+            if (!TilePolicy.accept(command, coordinator.status.value.state)) return true
+            val resolved = if (command == TileAction.RECOVER_AND_TOGGLE)
+                TilePolicy.action(coordinator.status.value.state) else command
+            if (resolved == TileAction.DISCONNECT) {
+                coordinator.stop()
+            } else {
+                val profiles = repository.profiles.first()
+                val id = selectedId.value ?: repository.selectedProfileId.first()
+                val profile = TilePolicy.selectedProfile(profiles, id) ?: return false
+                coordinator.start(profile, globalSettingsRepository.settings.first())
+            }
+            return true
+        } finally {
+            connectionCommand.unlock()
+        }
+    }
     fun disconnect() = viewModelScope.launch { coordinator.stop() }
     fun resetProfiles() = viewModelScope.launch { coordinator.stop(); repository.reset(); selectedId.value = null }
     private fun selectedProfile() = state.value.profiles.firstOrNull { it.id == state.value.selectedProfileId }

@@ -44,6 +44,12 @@ class EasyTierRuntimeCoordinator private constructor(
     private var activeProfile: EasyTierProfile? = null
     private var pollJob: Job? = null
     private var managedSession: ConfigServerSession? = null
+    private val rootRecovery = RootSessionRecovery(
+        query = { root.attach() },
+        profileId = { it.profileId },
+        adopt = root::adopt,
+        stop = { root.stop() },
+    )
 
     /**
      * Swaps the VPN permission requester. BootCompletedReceiver binds a no-op requester
@@ -65,21 +71,31 @@ class EasyTierRuntimeCoordinator private constructor(
         @Volatile private var instance: EasyTierRuntimeCoordinator? = null
 
         @Synchronized
-        fun getInstance(context: Context, permissionRequester: VpnPermissionRequester): EasyTierRuntimeCoordinator {
+        fun getInstance(context: Context, permissionRequester: VpnPermissionRequester? = null): EasyTierRuntimeCoordinator {
             val current = instance
             if (current != null) {
                 // Adopt the caller's requester so a boot-created singleton can prompt
                 // once the activity is foregrounded.
-                current.updatePermissionRequester(permissionRequester)
+                if (permissionRequester != null) current.updatePermissionRequester(permissionRequester)
                 return current
             }
-            return EasyTierRuntimeCoordinator(context.applicationContext, permissionRequester).also { instance = it }
+            return EasyTierRuntimeCoordinator(context.applicationContext, permissionRequester ?: VpnPermissionRequester { false }).also { instance = it }
         }
     }
 
     // Public lifecycle operations are main-safe; the scope only dispatches poll jobs.
-    suspend fun start(profile: EasyTierProfile, globalSettings: GlobalSettings = GlobalSettings()): RuntimeStatus = withContext(Dispatchers.IO) {
+    suspend fun start(profile: EasyTierProfile, globalSettings: GlobalSettings = GlobalSettings()): RuntimeStatus =
+        startInternal(profile, globalSettings, fromTile = false)
+
+    /** Tile preflight can race a foreground connect; never replace a session it just started. */
+    suspend fun startFromTile(profile: EasyTierProfile, globalSettings: GlobalSettings): RuntimeStatus =
+        startInternal(profile, globalSettings, fromTile = true)
+
+    private suspend fun startInternal(profile: EasyTierProfile, globalSettings: GlobalSettings, fromTile: Boolean): RuntimeStatus = withContext(Dispatchers.IO) {
         mutex.withLock {
+            if (fromTile && mutableStatus.value.state in setOf(RuntimeState.STARTING, RuntimeState.RUNNING, RuntimeState.STOPPING)) {
+                return@withLock mutableStatus.value
+            }
             // Auto-fill hostname from the Android device name when the profile leaves it blank,
             // so peers see a recognizable identity without forcing the user to configure it.
             // Global overrides are merged on top afterwards; build/validate merge again
@@ -92,13 +108,13 @@ class EasyTierRuntimeCoordinator private constructor(
             activeProfile = effectiveProfile
             mutableStatus.value = RuntimeStatus(RuntimeState.STARTING, effectiveProfile.id, effectiveProfile.tunMode, null, null, null)
             if (effectiveProfile.configServer != null && effectiveProfile.tunMode != TunMode.ROOT_TUN) {
-                return@withLock startManaged(effectiveProfile)
+                return@withLock startManaged(effectiveProfile, allowConsent = !fromTile)
             }
             return@withLock when (effectiveProfile.tunMode) {
                 // No TUN mode: run the EasyTier core with no TUN device at all, in
                 // the app process. VpnService and RootTun are both skipped.
                 TunMode.NO_TUN -> startNoTun(effectiveProfile, toml)
-                TunMode.VPN_SERVICE -> startVpn(effectiveProfile, toml, globalSettings)
+                TunMode.VPN_SERVICE -> startVpn(effectiveProfile, toml, globalSettings, allowConsent = !fromTile)
                 TunMode.ROOT_TUN -> startRoot(effectiveProfile, toml, globalSettings)
             }
         }
@@ -122,31 +138,19 @@ class EasyTierRuntimeCoordinator private constructor(
     }
 
     /**
-     * Attempts to reconnect to a root daemon left running by a previous app process
-     * (orphan process). If the daemon reports a running EasyTier instance, matches
-     * its [profileId] against [profileLookup] and, on a match, takes over: sets the
-     * active profile, publishes the daemon's status, and resumes polling. If the
-     * profile no longer exists, stops the orphan so it doesn't linger.
-     *
-     * Safe to call on every app launch: it is a no-op when no daemon is running
-     * (state STOPPED) and when the active transport is VPN_SERVICE.
+     * Reconciles root ownership against the daemon, including an existing local root
+     * session whose binder may have died. Never creates a tunnel. A missing daemon
+     * clears stale local state; a deleted profile stops the orphan as before.
+     * Active in-process VPN/no-TUN sessions are left untouched.
      */
     suspend fun attachOrphanRoot(profileLookup: suspend (String) -> EasyTierProfile?) = withContext(Dispatchers.IO) {
         mutex.withLock {
-            // Skip if a session is already active in this process.
-            if (activeProfile != null) return@withLock
-            val rootStatus = root.attach() ?: return@withLock
-            val profileId = rootStatus.profileId
-            val profile = if (profileId != null) profileLookup(profileId) else null
-            if (profile == null) {
-                // Profile was deleted while the app was gone — stop the orphan.
-                root.stop()
-                return@withLock
-            }
-            activeProfile = profile
-            val status = root.adopt(rootStatus, profile)
-            mutableStatus.value = status
-            if (status.state == RuntimeState.RUNNING || status.state == RuntimeState.STARTING) pollRoot()
+            val recovered = rootRecovery.recover(activeProfile, profileLookup) ?: return@withLock
+            pollJob?.cancelAndJoin()
+            pollJob = null
+            activeProfile = recovered.profile
+            mutableStatus.value = recovered.status
+            if (recovered.profile != null) pollRoot()
         }
     }
 
@@ -202,9 +206,10 @@ class EasyTierRuntimeCoordinator private constructor(
                     pollNoTun()
                 }
                 TunMode.VPN_SERVICE -> {
-                    val status = vpn.adopt(profile, info?.virtualIpv4, info?.routes.orEmpty())
+                    val status = vpn.adopt(profile)
                     mutableStatus.value = status
                     if (status.state == RuntimeState.RUNNING || status.state == RuntimeState.STARTING) pollVpn()
+                    else runCatching { EasyTierJni.retainNetworkInstance(null) }
                 }
                 else -> {
                     // ROOT_TUN should not reach here (EasyTier runs in the root daemon
@@ -215,7 +220,7 @@ class EasyTierRuntimeCoordinator private constructor(
         }
     }
 
-    private fun startManaged(owner: EasyTierProfile): RuntimeStatus = try {
+    private fun startManaged(owner: EasyTierProfile, allowConsent: Boolean): RuntimeStatus = try {
         val session = ConfigServerSession()
         managedSession = session
         session.start(requireNotNull(owner.configServer), owner.hostname, ConfigServerIdentity.get(context))
@@ -235,7 +240,7 @@ class EasyTierRuntimeCoordinator private constructor(
                         vpn.stop()
                         attached = null
                         if (key != null && network != null) {
-                            val prepared = vpn.start(network.profile, "", GlobalSettings())
+                            val prepared = vpn.start(network.profile, "", GlobalSettings(), allowConsent)
                             check(prepared.state != RuntimeState.ERROR) { prepared.error.orEmpty() }
                             attached = key
                         }
@@ -243,6 +248,11 @@ class EasyTierRuntimeCoordinator private constructor(
                     val transport = if (attached != null && network != null && cidr != null)
                         vpn.establishWhenResolved(network.profile, cidr, info.routes + network.profile.manualRoutes)
                         else null
+                    if (transport?.state == RuntimeState.ERROR || transport?.state == RuntimeState.STOPPED) {
+                        runCatching { session.stop() }
+                        mutableStatus.value = transport.copy(profileId = owner.id, tunMode = owner.tunMode)
+                        return@launch
+                    }
                     val ready = network != null && (network.noTun || transport?.state == RuntimeState.RUNNING)
                     mutableStatus.value = RuntimeStatus(
                         state = if (ready) RuntimeState.RUNNING else RuntimeState.STARTING,
@@ -290,10 +300,10 @@ class EasyTierRuntimeCoordinator private constructor(
         })
     }
 
-    private suspend fun startVpn(profile: EasyTierProfile, toml: String, globalSettings: GlobalSettings): RuntimeStatus = try {
+    private suspend fun startVpn(profile: EasyTierProfile, toml: String, globalSettings: GlobalSettings, allowConsent: Boolean): RuntimeStatus = try {
         EasyTierJni.retainNetworkInstance(null)
         require(EasyTierJni.runNetworkInstance(toml) == 0) { nativeError(R.string.error_easytier_start_failed) }
-        vpn.start(profile, toml, globalSettings).also {
+        vpn.start(profile, toml, globalSettings, allowConsent).also {
             mutableStatus.value = it
             if (it.state == RuntimeState.STARTING || it.state == RuntimeState.RUNNING) pollVpn()
         }
@@ -365,7 +375,10 @@ class EasyTierRuntimeCoordinator private constructor(
                 vpn.stop()
                 runCatching { EasyTierJni.retainNetworkInstance(null) }
             }
-            TunMode.ROOT_TUN -> root.stop()
+            TunMode.ROOT_TUN -> {
+                mutableStatus.value = mutableStatus.value.copy(state = RuntimeState.STOPPING)
+                root.stop()
+            }
             null -> return mutableStatus.value.takeIf { it.state == RuntimeState.STOPPED } ?: RuntimeStatus.Stopped
         }
         activeProfile = null
@@ -378,6 +391,12 @@ class EasyTierRuntimeCoordinator private constructor(
         pollJob = scope.launch {
             val exitDetector = CoreExitDetector()
             while (mutableStatus.value.state in setOf(RuntimeState.STARTING, RuntimeState.RUNNING)) {
+                val transport = vpn.status.value
+                if (transport.state == RuntimeState.ERROR || transport.state == RuntimeState.STOPPED) {
+                    mutableStatus.value = transport
+                    runCatching { EasyTierJni.retainNetworkInstance(null) }
+                    return@launch
+                }
                 // A null collect result (JNI threw) feeds the exit detector too:
                 // silently skipping it previously left the VPN up forever when the
                 // core was gone.

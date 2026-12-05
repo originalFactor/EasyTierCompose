@@ -480,4 +480,6 @@
     <string name="config_server_connected">Configuration server connected.</string>
     <string name="config_server_waiting">Server connected. Waiting for a network or virtual IP.</string>
     <string name="config_server_reconnecting">Connecting to configuration server…</string>
+    <string name="tile_no_profile">Add and select a network profile in EasyTier first.</string>
+    <string name="tile_open_app">Open to refresh status</string>
 </resources>

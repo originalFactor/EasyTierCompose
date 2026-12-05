@@ -16,40 +16,48 @@ import androidx.core.app.ServiceCompat
 import cc.ptoe.easytier.compose.MainActivity
 import cc.ptoe.easytier.compose.R
 import cc.ptoe.easytier.compose.core.EasyTierJni
+import cc.ptoe.easytier.compose.data.RuntimeState
+import java.io.IOException
 
 class EasyTierVpnService : VpnService() {
     private var vpnInterface: ParcelFileDescriptor? = null
+    private var activeRequest: Long? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForegroundCompat()
-        val command = intent ?: return stopAndExit(startId)
-        val instanceName = command.getStringExtra(EXTRA_INSTANCE_NAME) ?: return stopAndExit(startId, "missing instance name")
-        val ipv4Cidr = command.getStringExtra(EXTRA_IPV4_CIDR) ?: return stopAndExit(startId, "missing ipv4 cidr")
-        val routes = command.getStringArrayExtra(EXTRA_ROUTES)?.map { it }.orEmpty().toTypedArray()
-        val dns = command.getBooleanExtra(EXTRA_DNS, false)
-        val mtu = command.getIntExtra(EXTRA_MTU, 1380)
-        Log.i(TAG, "onStartCommand: instance=$instanceName cidr=$ipv4Cidr routes=${routes.size} dns=$dns mtu=$mtu")
-        vpnInterface?.close()
-        vpnInterface = try {
-            createInterface(ipv4Cidr, routes, dns, mtu)
-        } catch (e: Exception) {
-            Log.e(TAG, "createInterface failed: ${e.message}", e)
-            return stopAndExit(startId, "createInterface: ${e.message}")
+        val request = intent?.getLongExtra(EXTRA_REQUEST_ID, 0L) ?: 0L
+        val accepted = lifecycle.runIfCurrent(request, onStop = {
+            closeTunnel()
+            stopSelf()
+        }) {
+            activeRequest = request
+            try {
+                startForegroundCompat()
+                val command = requireNotNull(intent) { "Missing VPN command" }
+                val instanceName = requireNotNull(command.getStringExtra(EXTRA_INSTANCE_NAME)) { "Missing instance name" }
+                val ipv4Cidr = requireNotNull(command.getStringExtra(EXTRA_IPV4_CIDR)) { "Missing IPv4 CIDR" }
+                val routes = command.getStringArrayExtra(EXTRA_ROUTES).orEmpty()
+                val dns = command.getBooleanExtra(EXTRA_DNS, false)
+                val mtu = command.getIntExtra(EXTRA_MTU, 1380)
+                Log.i(TAG, "onStartCommand: instance=$instanceName cidr=$ipv4Cidr routes=${routes.size} dns=$dns mtu=$mtu")
+                vpnInterface?.close()
+                vpnInterface = null
+                val descriptor = createInterface(ipv4Cidr, routes, dns, mtu)
+                vpnInterface = descriptor
+                val result = EasyTierJni.setTunFd(instanceName, descriptor.fd)
+                check(result == 0) { "setTunFd=$result" }
+                lifecycle.ready(request, getString(R.string.vpn_device_name))
+                Log.i(TAG, "onStartCommand: success, fd=${descriptor.fd}")
+            } catch (error: Exception) {
+                lifecycle.terminated(request, error.message ?: getString(R.string.error_vpn_establish_failed))
+                Log.e(TAG, "VPN establishment failed", error)
+                closeTunnel()
+                stopSelf(startId)
+            }
         }
-        val result = EasyTierJni.setTunFd(instanceName, requireNotNull(vpnInterface).fd)
-        if (result != 0) {
-            Log.e(TAG, "setTunFd failed: result=$result")
-            vpnInterface?.close()
-            vpnInterface = null
-            return stopAndExit(startId, "setTunFd=$result")
+        if (!accepted) {
+            val state = lifecycle.status.value.state
+            if (state != RuntimeState.STARTING && state != RuntimeState.RUNNING) stopSelf(startId)
         }
-        Log.i(TAG, "onStartCommand: success, fd=${vpnInterface?.fd}")
-        return Service.START_NOT_STICKY
-    }
-
-    private fun stopAndExit(startId: Int, reason: String = "unknown"): Int {
-        Log.w(TAG, "stopAndExit: $reason")
-        stopSelf(startId)
         return Service.START_NOT_STICKY
     }
 
@@ -63,16 +71,19 @@ class EasyTierVpnService : VpnService() {
     }
 
     override fun onRevoke() {
+        activeRequest?.let { lifecycle.terminated(it) }
         closeTunnel()
+        stopSelf()
         super.onRevoke()
     }
 
     override fun onDestroy() {
+        activeRequest?.let { lifecycle.terminated(it) }
         closeTunnel()
         super.onDestroy()
     }
 
-    private fun createInterface(ipv4Cidr: String, routes: Array<String>, dns: Boolean, mtu: Int): ParcelFileDescriptor {
+    private fun createInterface(ipv4Cidr: String, routes: Array<out String>, dns: Boolean, mtu: Int): ParcelFileDescriptor {
         val (address, prefix) = ipv4Cidr.parseCidr()
         val builder = Builder()
             .setSession(getString(R.string.vpn_session_name))
@@ -101,8 +112,13 @@ class EasyTierVpnService : VpnService() {
     }
 
     private fun closeTunnel() {
-        vpnInterface?.close()
+        val descriptor = vpnInterface
         vpnInterface = null
+        try {
+            descriptor?.close()
+        } catch (error: IOException) {
+            Log.w(TAG, "Closing VPN interface failed", error)
+        }
         stopForeground(STOP_FOREGROUND_REMOVE)
     }
 
@@ -137,6 +153,8 @@ class EasyTierVpnService : VpnService() {
 
     companion object {
         private const val TAG = "EasyTierVpnService"
+        internal val lifecycle = VpnLifecyclePolicy()
+        private const val EXTRA_REQUEST_ID = "cc.ptoe.easytier.compose.VPN_REQUEST_ID"
         const val EXTRA_INSTANCE_NAME = "cc.ptoe.easytier.compose.INSTANCE_NAME"
         const val EXTRA_IPV4_CIDR = "cc.ptoe.easytier.compose.IPV4_CIDR"
         const val EXTRA_ROUTES = "cc.ptoe.easytier.compose.ROUTES"
@@ -146,8 +164,9 @@ class EasyTierVpnService : VpnService() {
         private const val NOTIFICATION_ID = 1001
         private const val MAGIC_DNS = "100.100.100.101"
 
-        fun intent(context: Context, instanceName: String, ipv4Cidr: String, routes: List<String>, dns: Boolean, mtu: Int) =
+        fun intent(context: Context, instanceName: String, ipv4Cidr: String, routes: List<String>, dns: Boolean, mtu: Int, requestId: Long) =
             Intent(context, EasyTierVpnService::class.java)
+                .putExtra(EXTRA_REQUEST_ID, requestId)
                 .putExtra(EXTRA_INSTANCE_NAME, instanceName)
                 .putExtra(EXTRA_IPV4_CIDR, ipv4Cidr)
                 .putExtra(EXTRA_ROUTES, routes.toTypedArray())

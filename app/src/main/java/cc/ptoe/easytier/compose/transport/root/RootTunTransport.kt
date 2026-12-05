@@ -17,6 +17,7 @@ import cc.ptoe.easytier.compose.transport.RuntimeTransport
 import com.topjohnwu.superuser.ipc.RootService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,28 +31,57 @@ import kotlinx.serialization.json.Json
 class RootTunTransport(private val context: Context) : RuntimeTransport {
     private val mutableStatus = MutableStateFlow(RuntimeStatus.Stopped)
     override val status: StateFlow<RuntimeStatus> = mutableStatus.asStateFlow()
-    // @Volatile: onServiceConnected writes this on the main thread, while bind()
-    // polls it on Dispatchers.IO. Without volatile the IO thread may never see the
-    // assignment, causing bind() to spin until its 15s timeout.
+    // RootService.bind/unbind are main-thread-only, while connection state is read from IO.
     @Volatile private var service: IEasyTierRootService? = null
-    private var bound = false
-    // @Volatile: the status callback fires on a Binder thread, while start/adopt/stop
-    // mutate this on the caller's thread. Volatile gives the callback a consistent view.
+    @Volatile private var bound = false
+    @Volatile private var connectionConnected = false
+    @Volatile private var connectionPending = false
+    @Volatile private var bindGeneration = 0L
+    @Volatile private var connection: ServiceConnection? = null
+    @Volatile private var attachSession: RootAttachSession<RootRuntimeStatus>? = null
     @Volatile private var activeProfile: EasyTierProfile? = null
-    private var callback: IRootStatusCallback? = null
-    private val connection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName, binder: IBinder) { service = IEasyTierRootService.Stub.asInterface(binder) }
+    @Volatile private var callback: IRootStatusCallback? = null
+    private val bindingAccess = RootBindingAccess(
+        existing = { service },
+        isAlive = { connectionConnected && isBinderAlive(it) },
+        bindDaemon = { bind() },
+    )
+
+    private fun newServiceConnection(generation: Long): ServiceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+            if (bindGeneration != generation) return
+            val remote = IEasyTierRootService.Stub.asInterface(binder)
+            service = remote?.takeIf { it.asBinder().isBinderAlive }
+            connectionConnected = service != null
+            connectionPending = false
+        }
+
         override fun onServiceDisconnected(name: ComponentName) {
+            if (bindGeneration != generation) return
+            connectionPending = false
+            connectionConnected = false
+            val disconnectedService = service
             service = null
-            callback = null
-            if (bound) mutableStatus.value = RuntimeStatus(RuntimeState.ERROR, activeProfile?.id, activeProfile?.tunMode, null, null, context.getString(R.string.error_root_helper_disconnected))
+            attachSession?.disconnect()
+            attachSession = null
+            unregisterCallback(disconnectedService)
+            if (bound) {
+                mutableStatus.value = RuntimeStatus(
+                    RuntimeState.ERROR,
+                    activeProfile?.id,
+                    activeProfile?.tunMode,
+                    null,
+                    null,
+                    context.getString(R.string.error_root_helper_disconnected),
+                )
+            }
         }
     }
 
     override suspend fun start(profile: EasyTierProfile, toml: String, globalSettings: GlobalSettings): RuntimeStatus {
         activeProfile = profile
         mutableStatus.value = RuntimeStatus(RuntimeState.STARTING, profile.id, profile.tunMode, null, null, null)
-        val remote = bind() ?: return error(profile, context.getString(R.string.error_root_helper_disconnected))
+        val remote = bindingAccess.connect() ?: return error(profile, context.getString(R.string.error_root_helper_disconnected))
         return try {
             registerCallback(remote)
             val spec = TomlConfigBuilder.rootTunSpec(profile, globalSettings).let {
@@ -97,39 +127,54 @@ class RootTunTransport(private val context: Context) : RuntimeTransport {
     }
 
     /**
-     * Attempts to attach to an existing daemon root service left running by a previous
-     * app process (orphan process). Binds to the daemon and queries its status.
+     * Reconnects to the daemon helper and queries its existing runtime. libsu may
+     * request root/start a helper during binding; this path never calls remote.start.
      *
-     * @return the daemon's [RootRuntimeStatus] if an EasyTier instance is running or
-     *  starting; `null` if the daemon is fresh/stopped (no orphan to adopt). When
-     *  `null` is returned the transport unbinds so the daemon can exit on its own.
+     * @return the daemon's [RootRuntimeStatus] if the reported state is starting, running,
+     *  or stopping; `null` only when the queried state is stopped or error. Throws if the
+     *  helper binding or status query fails; unknown is not converted to STOPPED.
      *  On a non-null return the transport stays bound and the caller should invoke
      *  [adopt] with the matched profile to receive pushed status updates.
      */
     suspend fun attach(): RootRuntimeStatus? {
-        val remote = bind() ?: return null
-        val root = remote.status
-        val state = runCatching { RuntimeState.valueOf(root.state) }.getOrDefault(RuntimeState.STOPPED)
-        if (state == RuntimeState.STOPPED || state == RuntimeState.ERROR) {
-            // No orphan — unbind so the daemon process can exit.
-            unbindInternal()
-            return null
+        val remote = bindingAccess.attachExisting()
+
+        // Replace a prior listener without dropping this still-live daemon binding.
+        attachSession?.close()
+        attachSession = null
+        unregisterCallback(remote)
+
+        val session = RootAttachSession<RootRuntimeStatus>(
+            isAttachable = { root ->
+                val state = runCatching { RuntimeState.valueOf(root.state) }.getOrNull()
+                state != RuntimeState.STOPPED && state != RuntimeState.ERROR
+            },
+            onStatus = { root ->
+                activeProfile?.let { profile -> mutableStatus.value = root.toRuntimeStatus(profile) }
+            },
+        )
+        attachSession = session
+        return try {
+            session.attach(
+                readStatus = {
+                    check(remote.asBinder().isBinderAlive) { "Root service binder is dead" }
+                    remote.status
+                },
+                registerCallback = { sink -> registerCallback(remote, sink, propagateFailure = true) },
+                unregisterCallback = { unregisterCallback(remote) },
+                unbind = { unbindInternal() },
+            ).also { if (it == null && attachSession === session) attachSession = null }
+        } catch (failure: Throwable) {
+            if (attachSession === session) attachSession = null
+            throw failure
         }
-        return root
     }
 
-    /**
-     * Adopts an orphaned daemon root service with the matched profile. Sets the
-     * active profile, publishes the current status, and registers a callback so
-     * all subsequent daemon status changes are pushed to [mutableStatus] without
-     * polling. The transport must already be bound (via [attach]).
-     */
+    /** Adopts a previously attached root daemon and publishes its latest status. */
     fun adopt(root: RootRuntimeStatus, profile: EasyTierProfile): RuntimeStatus {
         activeProfile = profile
-        val status = root.toRuntimeStatus(profile)
-        mutableStatus.value = status
-        service?.let { registerCallback(it) }
-        return status
+        attachSession?.adopt(root)
+        return mutableStatus.value
     }
 
     override suspend fun stop() {
@@ -144,10 +189,22 @@ class RootTunTransport(private val context: Context) : RuntimeTransport {
     }
 
     private suspend fun unbindInternal() {
-        unregisterCallback()
-        if (bound) withContext(Dispatchers.Main) { RootService.unbind(connection) }
-        bound = false
-        service = null
+        withContext(NonCancellable) {
+            val remote = service
+            attachSession?.close()
+            attachSession = null
+            unregisterCallback(remote)
+            withContext(Dispatchers.Main) {
+                val oldConnection = connection
+                bindGeneration++
+                if (bound && oldConnection != null) runCatching { RootService.unbind(oldConnection) }
+                bound = false
+                connectionConnected = false
+                connectionPending = false
+                connection = null
+                service = null
+            }
+        }
     }
 
     /**
@@ -156,23 +213,35 @@ class RootTunTransport(private val context: Context) : RuntimeTransport {
      * [IRootStatusCallback.onStatusUpdated] instead of the app polling getStatus().
      * The daemon also immediately pushes the current status on registration.
      */
-    private fun registerCallback(remote: IEasyTierRootService) {
+    private fun registerCallback(
+        remote: IEasyTierRootService,
+        onStatus: ((RootRuntimeStatus) -> Unit)? = null,
+        propagateFailure: Boolean = false,
+    ) {
         if (callback != null) return
-        callback = object : IRootStatusCallback.Stub() {
+        val registered = object : IRootStatusCallback.Stub() {
             override fun onStatusUpdated(root: RootRuntimeStatus) {
-                // Fires on a Binder thread. MutableStateFlow is thread-safe, and
-                // activeProfile is @Volatile, so this needs no extra synchronization.
-                val profile = activeProfile ?: return
-                mutableStatus.value = root.toRuntimeStatus(profile)
+                if (service !== remote || callback !== this) return
+                if (onStatus != null) {
+                    onStatus(root)
+                } else {
+                    activeProfile?.let { profile -> mutableStatus.value = root.toRuntimeStatus(profile) }
+                }
             }
         }
-        runCatching { remote.registerStatusCallback(callback!!) }
+        callback = registered
+        try {
+            remote.registerStatusCallback(registered)
+        } catch (failure: Throwable) {
+            if (callback === registered) callback = null
+            if (propagateFailure) throw failure
+        }
     }
 
-    private fun unregisterCallback() {
-        val cb = callback ?: return
+    private fun unregisterCallback(remote: IEasyTierRootService? = service) {
+        val registered = callback ?: return
         callback = null
-        runCatching { service?.unregisterStatusCallback(cb) }
+        runCatching { remote?.unregisterStatusCallback(registered) }
     }
 
     /**
@@ -185,26 +254,85 @@ class RootTunTransport(private val context: Context) : RuntimeTransport {
         Intent(context, EasyTierRootService::class.java)
             .addCategory(RootService.CATEGORY_DAEMON_MODE)
 
-    private suspend fun bind(): IEasyTierRootService? {
-        service?.let { return it }
-        // RootService.bind/unbind enforce main-thread access (libsu RootServiceManager
-        // checks the calling thread). The coordinator runs on Dispatchers.IO, so we
-        // hop to the main dispatcher for the actual bind call and wait for
-        // onServiceConnected (invoked on the main thread) to populate `service`.
-        if (!bound) {
-            withContext(Dispatchers.Main) {
-                RootService.bind(daemonIntent(), connection)
+    private fun isBinderAlive(remote: IEasyTierRootService): Boolean =
+        runCatching { remote.asBinder().isBinderAlive }.getOrDefault(false)
+
+    private suspend fun bind(): IEasyTierRootService? = withRootBindingCancellationCleanup(
+        cleanup = { unbindInternal() },
+        block = { bindOrNull() },
+    )
+
+    private suspend fun bindOrNull(): IEasyTierRootService? {
+        repeat(2) {
+            // A dead binder or a prior onServiceDisconnected leaves bound=true in
+            // libsu. Retire that connection and create a fresh one before waiting.
+            val reusable = withContext(Dispatchers.Main) {
+                val current = service
+                if (current != null && connectionConnected && isBinderAlive(current)) {
+                    return@withContext current
+                }
+                if (bound && connectionPending) return@withContext null
+
+                attachSession?.disconnect()
+                attachSession = null
+                unregisterCallback(current)
+                val oldConnection = connection
+                if (bound && oldConnection != null) runCatching { RootService.unbind(oldConnection) }
+                service = null
+                connectionConnected = false
+                connectionPending = false
+                bound = false
+                connection = null
+
+                val generation = bindGeneration + 1
+                bindGeneration = generation
+                val newConnection = newServiceConnection(generation)
+                connection = newConnection
                 bound = true
+                connectionPending = true
+                try {
+                    RootService.bind(daemonIntent(), newConnection)
+                } catch (failure: Throwable) {
+                    runCatching { RootService.unbind(newConnection) }
+                    if (bindGeneration == generation) {
+                        bindGeneration++
+                        connection = null
+                        service = null
+                        bound = false
+                        connectionConnected = false
+                        connectionPending = false
+                    }
+                    throw failure
+                }
+                null
             }
-        }
-        return withTimeoutOrNull(15_000) {
-            while (service == null) delay(50)
-            service
-        } ?: run {
-            // Timed out waiting for onServiceConnected — unbind to avoid leaking.
+            if (reusable != null) return reusable
+
+            val connectedService = withTimeoutOrNull(15_000) {
+                while (true) {
+                    val current = service
+                    if (current != null) {
+                        if (isBinderAlive(current)) return@withTimeoutOrNull current
+                        if (service === current) {
+                            service = null
+                            connectionConnected = false
+                            connectionPending = false
+                        }
+                        return@withTimeoutOrNull null
+                    }
+                    if (bound && !connectionPending) return@withTimeoutOrNull null
+                    delay(50)
+                }
+                @Suppress("UNREACHABLE_CODE")
+                null
+            }
+            if (connectedService != null) return connectedService
+
+            val retryAfterDisconnect = !connectionPending
             unbindInternal()
-            null
+            if (!retryAfterDisconnect) return null
         }
+        return null
     }
 
     private fun RootRuntimeStatus.toRuntimeStatus(profile: EasyTierProfile): RuntimeStatus {

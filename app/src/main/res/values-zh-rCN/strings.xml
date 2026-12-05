@@ -469,4 +469,6 @@
     <string name="config_server_connected">配置服务器已连接。</string>
     <string name="config_server_waiting">服务器已连接，等待下发网络或分配虚拟 IP。</string>
     <string name="config_server_reconnecting">正在连接配置服务器…</string>
+    <string name="tile_no_profile">请先在 EasyTier 中添加并选择网络配置。</string>
+    <string name="tile_open_app">打开以刷新状态</string>
 </resources>
