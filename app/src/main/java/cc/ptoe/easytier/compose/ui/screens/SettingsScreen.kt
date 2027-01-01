@@ -23,6 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,6 +71,7 @@ internal fun SettingsScreen(
     val canEdit = profile != null && !active
 
     var confirmReset by remember { mutableStateOf(false) }
+    var showStartOnBootHint by remember { mutableStateOf(false) }
 
     LazyColumn(verticalArrangement = Arrangement.spacedBy(20.dp)) {
         item {
@@ -89,6 +91,8 @@ internal fun SettingsScreen(
                         label = stringResource(R.string.settings_start_on_boot),
                         checked = profile?.startOnBoot ?: false,
                         enabled = canEdit,
+                        onInfoClick = { showStartOnBootHint = true },
+                        infoContentDescription = stringResource(R.string.settings_start_on_boot_hint_cd),
                         onChange = onStartOnBoot,
                     )
                 }
@@ -142,6 +146,19 @@ internal fun SettingsScreen(
                 )
             }
         }
+    }
+
+    if (showStartOnBootHint) {
+        AlertDialog(
+            onDismissRequest = { showStartOnBootHint = false },
+            title = { Text(stringResource(R.string.settings_start_on_boot_hint_title)) },
+            text = { Text(stringResource(R.string.settings_start_on_boot_hint_message)) },
+            confirmButton = {
+                TextButton(onClick = { showStartOnBootHint = false }) {
+                    Text(stringResource(R.string.action_close))
+                }
+            },
+        )
     }
 
     if (confirmReset) {

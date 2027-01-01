@@ -92,27 +92,33 @@ class RootTunTransport(private val context: Context) : RuntimeTransport {
             }
             remote.start(profile.id, toml, spec)
             // A managed session can wait indefinitely for its first server assignment.
-            if (profile.configServer != null) return withTimeoutOrNull(15_000) {
-                mutableStatus.first {
-                    (it.profileId == profile.id && it.configServerConnected != null) || it.state == RuntimeState.ERROR
+            if (profile.configServer != null) {
+                val managed = withTimeoutOrNull(15_000) {
+                    mutableStatus.first {
+                        (it.profileId == profile.id && it.configServerConnected != null) || it.state == RuntimeState.ERROR
+                    }
+                } ?: run {
+                    stop()
+                    return error(profile, context.getString(R.string.error_root_helper_start_timed_out))
                 }
-            } ?: run {
-                stop()
-                error(profile, context.getString(R.string.error_root_helper_start_timed_out))
+                if (managed.state == RuntimeState.ERROR) unbindInternal()
+                return managed
             }
             // Wait for the daemon to reach RUNNING or ERROR. registerStatusCallback
             // immediately pushes the daemon's *current* state, which is STOPPED before
             // `remote.start(...)` takes effect — filtering for RUNNING/ERROR skips that
             // initial STOPPED (and the subsequent STARTING) so we don't bail out early
             // while the daemon is still doing DHCP to resolve the virtual IPv4.
-            withTimeoutOrNull(15_000) {
+            val settled = withTimeoutOrNull(15_000) {
                 mutableStatus.first { it.state == RuntimeState.RUNNING || it.state == RuntimeState.ERROR }
             } ?: run {
                 // Timed out — stop the daemon so the root process doesn't linger in
                 // STARTING, leaving no way for the user to disconnect from ERROR.
                 stop()
-                error(profile, context.getString(R.string.error_root_helper_start_timed_out))
+                return error(profile, context.getString(R.string.error_root_helper_start_timed_out))
             }
+            if (settled.state == RuntimeState.ERROR) unbindInternal()
+            settled
         } catch (cancellation: CancellationException) {
             // External cancellation (e.g. BootCompletedReceiver's 8s budget): the caller
             // intentionally bailed without waiting for startup to complete. The daemon
