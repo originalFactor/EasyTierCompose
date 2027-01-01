@@ -134,6 +134,9 @@
     <string name="settings_tun_no_tun">No TUN</string>
     <string name="settings_tun_device_name">TUN device name</string>
     <string name="settings_start_on_boot">Start on boot</string>
+    <string name="settings_start_on_boot_hint_title">Start on boot</string>
+    <string name="settings_start_on_boot_hint_message">Automatically starts the selected profile after reboot once network connectivity is available, retrying if startup does not settle. If it does not trigger on your device, allow Auto-start and set battery usage to Unrestricted in system settings. VPN mode requires prior VPN approval, and Root mode requires persistent root access.</string>
+    <string name="settings_start_on_boot_hint_cd">Start on boot info</string>
     <string name="settings_engine">Engine</string>
     <string name="settings_engine_description">Device-local options for this profile. They do not affect other devices and can be overridden globally.</string>
     <string name="settings_mtu">MTU</string>

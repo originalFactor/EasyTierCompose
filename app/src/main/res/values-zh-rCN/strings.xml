@@ -132,6 +132,9 @@
     <string name="settings_tun_no_tun">无 TUN</string>
     <string name="settings_tun_device_name">TUN 设备名</string>
     <string name="settings_start_on_boot">开机启动</string>
+    <string name="settings_start_on_boot_hint_title">开机启动说明</string>
+    <string name="settings_start_on_boot_hint_message">设备开机且网络就绪后将自动启动当前选中的配置文件（如启动未完成会自动重试）。若未生效，请在系统设置中允许本应用「自启动」并将省电策略设为「无限制」；VPN 模式需已授予 VPN 权限，Root 模式需保持 Root 授权。</string>
+    <string name="settings_start_on_boot_hint_cd">开机启动说明</string>
     <string name="settings_engine">引擎</string>
     <string name="settings_engine_description">此配置文件的设备本地选项。它们不影响其他设备，可被全局设置覆盖。</string>
     <string name="settings_mtu">MTU</string>
