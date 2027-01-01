@@ -85,15 +85,19 @@ class EasyTierRuntimeCoordinator private constructor(
 
     // Public lifecycle operations are main-safe; the scope only dispatches poll jobs.
     suspend fun start(profile: EasyTierProfile, globalSettings: GlobalSettings = GlobalSettings()): RuntimeStatus =
-        startInternal(profile, globalSettings, fromTile = false)
+        startInternal(profile, globalSettings, background = false)
 
     /** Tile preflight can race a foreground connect; never replace a session it just started. */
     suspend fun startFromTile(profile: EasyTierProfile, globalSettings: GlobalSettings): RuntimeStatus =
-        startInternal(profile, globalSettings, fromTile = true)
+        startInternal(profile, globalSettings, background = true)
 
-    private suspend fun startInternal(profile: EasyTierProfile, globalSettings: GlobalSettings, fromTile: Boolean): RuntimeStatus = withContext(Dispatchers.IO) {
+    /** Boot auto-start runs headless and must never clobber a session the user already started. */
+    suspend fun startFromBoot(profile: EasyTierProfile, globalSettings: GlobalSettings): RuntimeStatus =
+        startInternal(profile, globalSettings, background = true)
+
+    private suspend fun startInternal(profile: EasyTierProfile, globalSettings: GlobalSettings, background: Boolean): RuntimeStatus = withContext(Dispatchers.IO) {
         mutex.withLock {
-            if (fromTile && mutableStatus.value.state in setOf(RuntimeState.STARTING, RuntimeState.RUNNING, RuntimeState.STOPPING)) {
+            if (background && mutableStatus.value.state in setOf(RuntimeState.STARTING, RuntimeState.RUNNING, RuntimeState.STOPPING)) {
                 return@withLock mutableStatus.value
             }
             // Auto-fill hostname from the Android device name when the profile leaves it blank,
@@ -108,13 +112,13 @@ class EasyTierRuntimeCoordinator private constructor(
             activeProfile = effectiveProfile
             mutableStatus.value = RuntimeStatus(RuntimeState.STARTING, effectiveProfile.id, effectiveProfile.tunMode, null, null, null)
             if (effectiveProfile.configServer != null && effectiveProfile.tunMode != TunMode.ROOT_TUN) {
-                return@withLock startManaged(effectiveProfile, allowConsent = !fromTile)
+                return@withLock startManaged(effectiveProfile, allowConsent = !background)
             }
             return@withLock when (effectiveProfile.tunMode) {
                 // No TUN mode: run the EasyTier core with no TUN device at all, in
                 // the app process. VpnService and RootTun are both skipped.
                 TunMode.NO_TUN -> startNoTun(effectiveProfile, toml)
-                TunMode.VPN_SERVICE -> startVpn(effectiveProfile, toml, globalSettings, allowConsent = !fromTile)
+                TunMode.VPN_SERVICE -> startVpn(effectiveProfile, toml, globalSettings, allowConsent = !background)
                 TunMode.ROOT_TUN -> startRoot(effectiveProfile, toml, globalSettings)
             }
         }
